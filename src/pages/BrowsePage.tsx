@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getNovelDetails, listSources, searchNovels } from "../lib/api";
-import { addToLibrary } from "../lib/db";
+import { addToLibrary, fetchLibrary } from "../lib/db";
 import { searchAllSources, titleScore } from "../lib/migrate";
 import { addBookToLibrary } from "../lib/books";
 import type { SearchResult, SourceInfo } from "../types";
 
 const ALL = "__all";
+const LAST_SOURCE = "browse-source";
+const keyOf = (n: { source_id: string; novel_url: string }) => n.source_id + n.novel_url;
 
 export default function BrowsePage() {
   const [sources, setSources] = useState<SourceInfo[]>([]);
@@ -15,12 +17,19 @@ export default function BrowsePage() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [owned, setOwned] = useState<Set<string>>(new Set());
+  // only the newest search may show its results
+  const searchId = useRef(0);
 
   useEffect(() => {
+    fetchLibrary()
+      .then((l) => setOwned(new Set(l.map(keyOf))))
+      .catch(() => {});
     listSources()
       .then((s) => {
         setSources(s);
-        const first = s[0]?.id ?? "";
+        const last = localStorage.getItem(LAST_SOURCE);
+        const first = last === ALL || s.some((x) => x.id === last) ? last! : (s[0]?.id ?? "");
         setSourceId(first);
         // Empty query = popular/ranking novels as the initial view.
         if (first) void search(first, "");
@@ -30,23 +39,26 @@ export default function BrowsePage() {
   }, []);
 
   async function search(sid = sourceId, q = query) {
-    if (sid === ALL) return searchAll(q);
+    const id = ++searchId.current;
+    setResults([]);
+    if (sid === ALL) return searchAll(q, id);
     setSearching(true);
     setStatus(q.trim() ? "Searching…" : "Loading popular novels…");
     try {
       const r = await searchNovels(sid, q);
+      if (id !== searchId.current) return;
       setResults(r);
       setStatus(r.length ? "" : "No results.");
     } catch (e) {
-      setStatus(`Search failed: ${e}`);
+      if (id === searchId.current) setStatus(`Search failed: ${e}`);
     } finally {
-      setSearching(false);
+      if (id === searchId.current) setSearching(false);
     }
   }
 
-  async function searchAll(q: string) {
+  async function searchAll(q: string, id: number) {
     if (!q.trim()) {
-      setResults([]);
+      setSearching(false);
       setStatus("Type a title to search every source.");
       return;
     }
@@ -55,6 +67,7 @@ export default function BrowsePage() {
     const hits = await searchAllSources(
       q,
       (h) => {
+        if (id !== searchId.current) return;
         const merged = h
           .flatMap((x) => x.results)
           .sort((a, b) => titleScore(q, b.title) - titleScore(q, a.title));
@@ -62,6 +75,7 @@ export default function BrowsePage() {
       },
       { kinds: ["novel", "book"] },
     );
+    if (id !== searchId.current) return;
     const failed = hits.filter((h) => h.error).map((h) => h.source.name);
     const total = hits.reduce((n, h) => n + h.results.length, 0);
     setStatus(
@@ -79,11 +93,13 @@ export default function BrowsePage() {
       if (sources.find((s) => s.id === r.source_id)?.kind === "book") {
         setStatus(`Downloading "${r.title}"…`);
         await addBookToLibrary(r.source_id, r.novel_url);
+        setOwned((o) => new Set(o).add(keyOf(r)));
         setStatus(`Added "${r.title}"`);
         return;
       }
       const details = await getNovelDetails(r.source_id, r.novel_url);
       await addToLibrary(details);
+      setOwned((o) => new Set(o).add(keyOf(r)));
       setStatus(`Added "${details.title}" (${details.chapters.length} chapters)`);
     } catch (e) {
       setStatus(`Add failed: ${e}`);
@@ -100,6 +116,7 @@ export default function BrowsePage() {
           value={sourceId}
           onChange={(e) => {
             setSourceId(e.target.value);
+            localStorage.setItem(LAST_SOURCE, e.target.value);
             void search(e.target.value);
           }}
           className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm sm:w-auto"
@@ -124,7 +141,7 @@ export default function BrowsePage() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && search()}
-          placeholder="Search by title — empty shows popular novels"
+          placeholder="Search by title"
           className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm"
         />
         <button
@@ -136,7 +153,11 @@ export default function BrowsePage() {
         </button>
       </div>
 
-      {status && <p className="text-sm text-zinc-500">{status}</p>}
+      {status && (
+        <p role="status" className="sticky -top-4 z-10 bg-zinc-950 py-2 text-sm text-zinc-400 md:-top-6">
+          {status}
+        </p>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
         {results.map((r) => (
@@ -174,11 +195,13 @@ export default function BrowsePage() {
               </div>
               <button
                 onClick={() => add(r)}
-                disabled={busy !== null}
+                disabled={busy !== null || owned.has(keyOf(r))}
                 className="mt-2 rounded-md bg-zinc-800 px-3 py-1.5 text-sm hover:bg-zinc-700 disabled:opacity-50"
               >
                 {busy === r.novel_url
                   ? "Adding…"
+                  : owned.has(keyOf(r))
+                    ? "In Library"
                   : sources.find((s) => s.id === r.source_id)?.kind === "book"
                     ? "Download Book"
                     : "Add to Library"}

@@ -1,5 +1,6 @@
 // Seamless reader (implementation.md §3D/E): infinite chapter scroll, TTS with
 // word-level highlighting, auto-scroll, exact position persistence.
+import { flushSync } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -10,7 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { getChapterContent, listVoices, mediaUpdate } from "../lib/api";
+import { fetchImage, getChapterContent, listVoices, mediaUpdate } from "../lib/api";
 import {
   addBookmark,
   deleteBookmark,
@@ -42,12 +43,14 @@ import {
 } from "../lib/audioDownloads";
 import { applyRules } from "../lib/dictionary";
 import { findMatches, type FindMatch } from "../lib/find";
-import { activeWordRange } from "../lib/highlight";
+import { activeWordRange, hasSpeakableText } from "../lib/highlight";
 import { segmentChapter } from "../lib/segment";
-import { countWords, formatMinutes, formatWords, ttsWpm } from "../lib/format";
+import { countWords, formatMinutes, formatWords } from "../lib/format";
+import { listenMinutes, paragraphMs, recordPace } from "../lib/pace";
 import {
   FONT_FAMILIES,
   loadReaderSettings,
+  saveReaderSettings,
   TEXT_COLORS,
   TEXT_WIDTHS,
 } from "../lib/settings";
@@ -57,7 +60,9 @@ import {
   BookmarkIcon,
   CheckIcon,
   CloseIcon,
+  CollapseIcon,
   DownloadIcon,
+  ExpandIcon,
   NextIcon,
   PauseIcon,
   PlayIcon,
@@ -75,7 +80,9 @@ import {
   type DeviceVoice,
 } from "../lib/nativeTts";
 import {
+  hasNativeMedia,
   onMediaAction,
+  playbackCover,
   playbackStop,
   playbackUpdate,
 } from "../lib/nativeMedia";
@@ -86,6 +93,12 @@ interface LoadedChapter {
   idx: number;
   title: string;
   segments: string[];
+}
+
+/** a place in the book; chapters by ordinal */
+interface Spot {
+  chapter: number;
+  segment: number;
 }
 
 type SleepMode = "off" | "15" | "30" | "60" | "chapter";
@@ -102,6 +115,9 @@ const KEEP_LOADED = 6;
 const KEEP_BEHIND = 2;
 
 const BOOKMARK_EXCERPT_CHARS = 100;
+
+// restart speech only once the voice sliders settle, not on every step
+const VOICE_CHANGE_DELAY_MS = 400;
 
 /** The element may not have rendered yet right after a chapter loads. */
 function scrollToSegment(
@@ -187,6 +203,11 @@ export default function ReaderPage({
   // instead of leaving the reader.
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const chaptersOpenRef = useRef(false);
+  // choosing the saved spot from the chapter list
+  const [pickingSpot, setPickingSpot] = useState(false);
+  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  const [nextError, setNextError] = useState("");
+  const [hudHidden, setHudHidden] = useState(() => loadReaderSettings().hudHidden);
   const [panelTab, setPanelTab] = useState<"chapters" | "bookmarks">("chapters");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   // Find bar. Uses the same history-marker convention, so back closes it.
@@ -212,6 +233,7 @@ export default function ReaderPage({
   const openChapters = () => {
     if (chaptersOpenRef.current) return;
     window.history.pushState({ overlay: "chapters" }, "");
+    setPickingSpot(false);
     chaptersOpenRef.current = true;
     setChaptersOpen(true);
   };
@@ -274,9 +296,11 @@ export default function ReaderPage({
   const novelRef = useRef<NovelRow | null>(null);
   // The chapter ordinal the reader has actually "committed" to as the
   // reading position (drives the completion bar / Continue Reading). Only
-  // advances — see the scroll-tracking effect below for the two rules that
+  // advances; see the scroll-tracking effect below for the two rules that
   // update it.
   const confirmedOrdinalRef = useRef(0);
+  const spotRef = useRef<Spot | null>(null); // what's saved in the library
+  const startRef = useRef<Spot | null>(null); // where Play starts after opening or jumping
   const chapterCache = useRef(new Map<number, Promise<string[] | null>>());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -286,7 +310,9 @@ export default function ReaderPage({
   const [rs] = useState(loadReaderSettings);
   const [hidden, setHidden] = useState<HiddenParagraph[]>([]);
   const hiddenRef = useRef<Set<string>>(new Set());
-  const [paraMenu, setParaMenu] = useState<{ x: number; y: number; idx: number; text: string } | null>(null);
+  const [paraMenu, setParaMenu] = useState<
+    ({ x: number; y: number; idx: number; text: string } & Spot) | null
+  >(null);
   const [undoHide, setUndoHide] = useState<number | null>(null);
   const hiddenSet = useMemo(
     () => new Set(hidden.map((h) => `${h.chapter_idx ?? "*"}|${h.text}`)),
@@ -364,19 +390,15 @@ export default function ReaderPage({
           ),
       ),
     transform: (text) => applyRules(text, rulesRef.current),
+    onSpoken: (text, ms) => recordPace(voice, text, rate, ms),
     onSegmentStart: ({ chapter, segment }) => {
       // Only persist position for the confirmed current chapter, or the
       // chapter immediately after it (a natural continuation). Playing a
-      // segment in some other, jumped-to chapter is just a preview — it
+      // segment in some other, jumped-to chapter is just a preview; it
       // doesn't touch the saved reading position until the reader actually
       // scrolls through to that chapter's end (handled below).
-      if (chapter === confirmedOrdinalRef.current + 1) {
-        confirmedOrdinalRef.current = chapter;
-      }
-      if (chapter === confirmedOrdinalRef.current) {
-        const m = metaRef.current[chapter];
-        if (m) void savePosition(novelId, m.idx, segment);
-      }
+      const confirmed = confirmedOrdinalRef.current;
+      if (chapter === confirmed || chapter === confirmed + 1) saveSpot(chapter, segment);
       // "End of chapter" sleep timer: stop when playback crosses into a
       // chapter other than the one armed.
       if (
@@ -391,6 +413,69 @@ export default function ReaderPage({
   });
   const playerRef = useRef(player);
   playerRef.current = player;
+
+  /** Save the reading position. Anything but moving on to the next chapter
+   * offers an undo, in case a far chapter was opened by accident. */
+  function saveSpot(chapter: number, segment: number, chosen = false) {
+    const m = metaRef.current[chapter];
+    if (!m) return;
+    const from = spotRef.current;
+    confirmedOrdinalRef.current = chapter;
+    spotRef.current = { chapter, segment };
+    void savePosition(novelId, m.idx, segment);
+    const jumped = from && (chapter < from.chapter || chapter > from.chapter + 1);
+    if (!jumped && !chosen) return;
+    setToast({
+      text: `Your spot is now ${m.title}`,
+      undo: from
+        ? () => {
+            spotRef.current = null;
+            saveSpot(from.chapter, from.segment);
+            void jumpToChapter(from.chapter, () => from.segment);
+          }
+        : undefined,
+    });
+  }
+
+  function isOnScreen({ chapter, segment }: Spot): boolean {
+    const el = document.querySelector(`[data-seg="${chapter}-${segment}"]`);
+    const view = containerRef.current?.getBoundingClientRect();
+    if (!el || !view) return false;
+    const r = el.getBoundingClientRect();
+    return r.bottom > view.top && r.top < view.bottom;
+  }
+
+  /** Play or pause. From a full stop, start at the last spot if it's still on
+   * screen, else at the top of what's being read. */
+  function togglePlay() {
+    const p = playerRef.current;
+    if (p.playing) {
+      p.toggle();
+      return;
+    }
+    const last = [p.pos, startRef.current].find((s) => s && isOnScreen(s));
+    const top = visibleSegment();
+    if (last) void p.playAt(last.chapter, last.segment);
+    else if (top) void p.playAt(top.ordinal, top.segment);
+  }
+
+  function setHud(hide: boolean) {
+    const container = containerRef.current;
+    const before = container?.getBoundingClientRect().top ?? 0;
+    flushSync(() => {
+      setTtsOpen(false);
+      setHudHidden(hide);
+    });
+    // the bars resize the page; keep the text where it was
+    if (container) container.scrollTop += container.getBoundingClientRect().top - before;
+    saveReaderSettings({ ...loadReaderSettings(), hudHidden: hide });
+  }
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 12_000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   function setSleepMode(mode: SleepMode) {
     window.clearTimeout(sleepTimerRef.current);
@@ -416,7 +501,7 @@ export default function ReaderPage({
   useEffect(() => () => window.clearTimeout(sleepTimerRef.current), []);
 
   /** Replace the loaded window of chapters with the picked one. Jumping is
-   * a preview — the saved reading position only moves once the reader
+   * a preview; the saved reading position only moves once the reader
    * actually reads through (the usual commit rules). */
   async function jumpToChapter(
     ordinal: number,
@@ -424,7 +509,10 @@ export default function ReaderPage({
     block?: ScrollLogicalPosition,
   ) {
     closeChapters();
-    playerRef.current.stop();
+    playerRef.current.stop(true);
+    startRef.current = { chapter: ordinal, segment: 0 };
+    const before = { loaded, top: containerRef.current?.scrollTop ?? 0 };
+    setNextError("");
     chapterCache.current.clear();
     setLoaded([]);
     // A previous-chapter load landing mid-jump would restore a stale scroll
@@ -437,12 +525,19 @@ export default function ReaderPage({
     let segments: string[] | null;
     try {
       segments = await ensureChapter(ordinal);
-    } catch {
-      releasePrepend();
-      return; // not downloaded and offline — keep the current view
+    } catch (e) {
+      // not downloaded and unreachable: go back to what was on screen
+      setLoaded(before.loaded);
+      setToast({ text: `Could not open that chapter. ${e}` });
+      requestAnimationFrame(() => {
+        if (containerRef.current) containerRef.current.scrollTop = before.top;
+        releasePrepend();
+      });
+      return;
     }
     const segment = segments ? segmentOf?.(segments) : undefined;
     if (segment !== undefined) {
+      startRef.current = { chapter: ordinal, segment };
       await scrollToSegment(ordinal, segment, block);
       releasePrepend();
       return;
@@ -512,6 +607,33 @@ export default function ReaderPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, hiddenSet]);
 
+  /** Speaking time per paragraph at 1.0x; 0 for ones that aren't read out. */
+  const speechByOrdinal = useMemo(
+    () =>
+      new Map(
+        loaded.map((ch) => [
+          ch.ordinal,
+          ch.segments.map((t) =>
+            hasSpeakableText(t) && !isHidden(hiddenSet, ch.idx, t) ? paragraphMs(t) : 0,
+          ),
+        ]),
+      ),
+    [loaded, hiddenSet],
+  );
+
+  const listenLeft = (ordinal: number, percent: number): number => {
+    const speech = speechByOrdinal.get(ordinal) ?? [];
+    const sum = (list: number[]) => list.reduce((n, ms) => n + ms, 0);
+    // while playing, count from the spoken paragraph instead of the scroll
+    const ms =
+      rs.chapterTimeMode !== "left"
+        ? sum(speech)
+        : player.playing && player.pos?.chapter === ordinal
+          ? sum(speech.slice(player.pos.segment))
+          : sum(speech) * (1 - percent / 100);
+    return listenMinutes(ms, voice, rate);
+  };
+
   const chapterInfoLines = (ordinal: number, percent: number): string[] => {
     const words = wordsByOrdinal.get(ordinal);
     const left = rs.chapterTimeMode === "left";
@@ -524,7 +646,7 @@ export default function ReaderPage({
         if (words === undefined) return [];
         if (i.key === "words") return [formatWords(words)];
         if (i.key === "read") return [`${formatMinutes(timed / rs.readingWpm)} read${suffix}`];
-        return [`${formatMinutes(timed / ttsWpm(rate))} listen${suffix}`];
+        return [`${formatMinutes(listenLeft(ordinal, percent))} listen${suffix}`];
       });
   };
 
@@ -737,14 +859,14 @@ export default function ReaderPage({
   function playOrPause(want: "play" | "pause") {
     const p = playerRef.current;
     const active = p.playing && !p.paused;
-    if ((want === "play") !== active) p.toggle();
+    if ((want === "play") !== active) togglePlay();
   }
 
   // OS media keys (SMTC/MPRIS) → player actions.
   useEffect(() => {
     const unlisten = listen<string>("media-control", (e) => {
       const p = playerRef.current;
-      if (e.payload === "toggle") p.toggle();
+      if (e.payload === "toggle") togglePlay();
       else if (e.payload === "play" || e.payload === "pause")
         playOrPause(e.payload);
       else if (e.payload === "next") p.next();
@@ -761,7 +883,7 @@ export default function ReaderPage({
     () =>
       onMediaAction((a) => {
         const p = playerRef.current;
-        if (a === "toggle") p.toggle();
+        if (a === "toggle") togglePlay();
         else if (a === "play" || a === "pause") playOrPause(a);
         else if (a === "next") p.next();
         else if (a === "prev") p.prev();
@@ -769,6 +891,39 @@ export default function ReaderPage({
       }),
     [],
   );
+
+  // Book cover for the Android notification.
+  useEffect(() => {
+    const src = novel?.shelf_cover || novel?.cover_url;
+    if (!novel || !hasNativeMedia()) return;
+    playbackCover("");
+    if (!src) return;
+    let stale = false;
+    (src.startsWith("data:") ? Promise.resolve(src) : fetchImage(src))
+      .then((data) => {
+        if (!stale) playbackCover(data);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [novel]);
+
+  // Android can come back to an unpainted page until something scrolls.
+  useEffect(() => {
+    const onShow = () => {
+      if (document.hidden) return;
+      requestAnimationFrame(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const step = container.scrollTop > 0 ? -1 : 1;
+        container.scrollTop += step;
+        requestAnimationFrame(() => (container.scrollTop -= step));
+      });
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, []);
 
   // Remove the playback notification when the reader closes.
   useEffect(() => () => playbackStop(), []);
@@ -784,6 +939,7 @@ export default function ReaderPage({
       novel.title,
       chapterTitle,
       player.playing && !player.paused,
+      novel.cover_url,
     );
     if (player.playing) {
       playbackUpdate(novel.title, chapterTitle, !player.paused);
@@ -799,7 +955,7 @@ export default function ReaderPage({
       try {
         // Voice listing needs the network, so it runs alongside the chapter
         // load instead of holding the text back; offline it must not take
-        // the whole reader down — device voices still work.
+        // the whole reader down; device voices still work.
         const voicesP = listVoices().catch(() => [] as VoiceInfo[]);
         const [n, chapters, rules] = await Promise.all([
           fetchNovel(novelId),
@@ -821,7 +977,7 @@ export default function ReaderPage({
           : [];
         setDeviceVoices(dev);
         // A saved device voice stays selected even before the engine has
-        // reported its voice list — the engine falls back to its default if
+        // reported its voice list; the engine falls back to its default if
         // the exact voice is gone. A saved Edge voice is trusted until the
         // list arrives.
         const savedName = n.tts_voice ?? "";
@@ -850,10 +1006,14 @@ export default function ReaderPage({
         let ordinal = chapters.findIndex((c) => c.idx === wantIdx);
         if (ordinal < 0) ordinal = 0;
         confirmedOrdinalRef.current = ordinal;
+        const saved = chapters.findIndex((c) => c.idx === n.last_read_chapter);
+        spotRef.current =
+          saved < 0 ? null : { chapter: saved, segment: n.last_read_segment ?? 0 };
         await ensureChapter(ordinal);
 
         // Restore exact position: scroll the saved segment into view.
         const seg = startSegment ?? n.last_read_segment ?? 0;
+        startRef.current = { chapter: ordinal, segment: seg };
         requestAnimationFrame(() => {
           document
             .querySelector(`[data-seg="${ordinal}-${seg}"]`)
@@ -943,7 +1103,7 @@ export default function ReaderPage({
   // two rules so a stray click into a far-off chapter can't clobber it:
   //  1. Reaching the true end of a chapter commits it as the current one.
   //  2. Scrolling from the confirmed chapter into the very next one commits
-  //     that next chapter immediately — a natural continuation, not a jump.
+  //     that next chapter immediately; a natural continuation, not a jump.
   // The position only ever advances, never regresses (e.g. re-reading an
   // earlier chapter to its end doesn't roll progress backwards).
   useEffect(() => {
@@ -953,9 +1113,7 @@ export default function ReaderPage({
     const commit = (ordinal: number) => {
       if (!Number.isFinite(ordinal) || ordinal <= confirmedOrdinalRef.current)
         return;
-      confirmedOrdinalRef.current = ordinal;
-      const idx = metaRef.current[ordinal]?.idx;
-      if (idx !== undefined) void savePosition(novelId, idx, 0);
+      saveSpot(ordinal, 0);
     };
 
     const startIo = new IntersectionObserver(
@@ -971,8 +1129,9 @@ export default function ReaderPage({
     const endIo = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
-          if (e.isIntersecting)
-            commit(Number((e.target as HTMLElement).dataset.chapterEnd));
+          const ordinal = Number((e.target as HTMLElement).dataset.chapterEnd);
+          // opening a chapter also shows the end of the one before it
+          if (e.isIntersecting && ordinal >= (startRef.current?.chapter ?? 0)) commit(ordinal);
         }
       },
       { root: container },
@@ -1000,7 +1159,10 @@ export default function ReaderPage({
         if (entries[0].isIntersecting) {
           const last = loaded[loaded.length - 1];
           if (last.ordinal + 1 < metaRef.current.length)
-            void ensureChapter(last.ordinal + 1);
+            ensureChapter(last.ordinal + 1).then(
+              () => setNextError(""),
+              (e) => setNextError(String(e)),
+            );
         }
       },
       { root: containerRef.current, rootMargin: "600px" },
@@ -1030,7 +1192,7 @@ export default function ReaderPage({
           if (cancelled) return;
           await saveChapterContent(row.id, cc.html, cc.title);
         } catch {
-          return; // offline / rate-limited / no live source — stop silently
+          return; // offline / rate-limited / no live source; stop silently
         }
       }
     })();
@@ -1051,8 +1213,8 @@ export default function ReaderPage({
   useEffect(() => {
     if (!voice || !novel) return;
     void saveTtsSettings(novelId, voice, rate, pitch);
-    const p = playerRef.current;
-    if (p.playing && p.pos) void p.playAt(p.pos.chapter, p.pos.segment);
+    const t = window.setTimeout(() => playerRef.current.refresh(), VOICE_CHANGE_DELAY_MS);
+    return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, rate, pitch]);
 
@@ -1069,12 +1231,18 @@ export default function ReaderPage({
       const p = playerRef.current;
       if (e.code === "Space") {
         e.preventDefault();
-        p.toggle();
-      } else if (e.key === "ArrowRight") p.next();
+        togglePlay();
+      } else if (e.key.toLowerCase() === "h" && !e.ctrlKey && !e.metaKey && !e.altKey)
+        setHud(!hudHidden);
+      else if (e.key === "ArrowRight") p.next();
       else if (e.key === "ArrowLeft") p.prev();
       else if (e.key === "Escape") {
         if (findOpenRef.current) {
           closeFind();
+          return;
+        }
+        if (hudHidden) {
+          setHud(false);
           return;
         }
         p.stop();
@@ -1084,7 +1252,7 @@ export default function ReaderPage({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onBack, rs.findEnabled]);
+  }, [onBack, rs.findEnabled, hudHidden]);
 
   if (error)
     return (
@@ -1097,6 +1265,7 @@ export default function ReaderPage({
     );
 
   const active = player.pos;
+  const speaking = player.playing && !player.paused;
   const showBookmarks = rs.bookmarksEnabled && panelTab === "bookmarks";
 
   // Shared by the desktop inline select and the phone popover select.
@@ -1130,7 +1299,9 @@ export default function ReaderPage({
       onTouchEnd={onRootTouchEnd}
     >
       {/* Top bar */}
-      <header className="flex items-center gap-3 border-b border-zinc-800 bg-zinc-900 px-4 py-2">
+      <header
+        className={`${hudHidden ? "hidden" : "flex"} items-center gap-1 border-b border-zinc-800 bg-zinc-900 px-2 py-2 md:gap-3 md:px-4`}
+      >
         <button
           onClick={() => {
             // Back pops the find marker first, same as the phone's back button.
@@ -1170,6 +1341,14 @@ export default function ReaderPage({
             <BookmarkIcon />
           </button>
         )}
+        <button
+          onClick={() => setHud(true)}
+          className="shrink-0 rounded p-2.5 text-zinc-400 hover:bg-zinc-800"
+          title="Hide controls (H)"
+          aria-label="Hide controls"
+        >
+          <ExpandIcon />
+        </button>
         <button
           onClick={openChapters}
           className="shrink-0 rounded px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-white"
@@ -1262,12 +1441,37 @@ export default function ReaderPage({
               </div>
             ) : (
             <>
+            <div className="flex items-center gap-2 border-b border-zinc-800 px-4 py-2 text-xs">
+              <span className="min-w-0 flex-1 truncate text-zinc-400">
+                {pickingSpot
+                  ? "Tap the chapter you are on"
+                  : `Your spot: ${(spotRef.current && meta[spotRef.current.chapter]?.title) ?? "not started"}`}
+              </span>
+              {!pickingSpot && spotRef.current && (
+                <button
+                  onClick={() => {
+                    const s = spotRef.current;
+                    if (s) void jumpToChapter(s.chapter, () => s.segment);
+                  }}
+                  className="shrink-0 rounded px-2 py-1 text-zinc-300 hover:bg-zinc-800"
+                >
+                  Go to
+                </button>
+              )}
+              <button
+                onClick={() => setPickingSpot((v) => !v)}
+                className="shrink-0 rounded px-2 py-1 text-orange-400 hover:bg-zinc-800"
+              >
+                {pickingSpot ? "Cancel" : "Change"}
+              </button>
+            </div>
+
             {/* Offline audio download (Edge voices only). */}
             {canDownloadAudio ? (
               <div className="border-b border-zinc-800 bg-zinc-950/40">
                 <p className="px-4 pt-2 text-[11px] leading-snug text-orange-500/80">
-                  Downloaded audio uses the current voice, speed &amp; pitch.
-                  Change any of them and those chapters need re-downloading.
+                  Audio is saved with the current voice, speed and pitch.
+                  Changing any of them means downloading again.
                 </p>
                 {audioBusy ? (
                   <div className="flex items-center gap-2 px-4 py-2 text-xs">
@@ -1319,8 +1523,8 @@ export default function ReaderPage({
               </div>
             ) : (
               <p className="border-b border-zinc-800 bg-zinc-950/40 px-4 py-2 text-[11px] leading-snug text-zinc-500">
-                Device voices already play offline — audio download is only for
-                the online Edge voices.
+                Device voices already work offline. Only the online Edge voices
+                need downloading.
               </p>
             )}
 
@@ -1340,12 +1544,18 @@ export default function ReaderPage({
                     }`}
                   >
                     <button
-                      onClick={() => void jumpToChapter(i)}
+                      onClick={() => {
+                        void jumpToChapter(i);
+                        if (pickingSpot) saveSpot(i, 0, true);
+                      }}
                       className={`flex min-w-0 flex-1 items-center gap-2 py-2 pl-2 text-left ${
                         current ? "text-orange-400" : "text-zinc-300"
                       }`}
                     >
                       <span className="min-w-0 flex-1 truncate">{m.title}</span>
+                      {i === spotRef.current?.chapter && (
+                        <span className="shrink-0 text-xs text-orange-400">reading</span>
+                      )}
                       {m.downloaded && (
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
@@ -1363,7 +1573,7 @@ export default function ReaderPage({
                             : dlOk
                               ? "Audio downloaded for offline (current voice/speed/pitch)"
                               : dl
-                                ? "Audio downloaded at other settings — click to re-download at current"
+                                ? "Audio was saved with other settings. Click to download again."
                                 : "Download audio for offline listening"
                         }
                         className={`shrink-0 rounded p-1.5 disabled:opacity-40 ${
@@ -1397,7 +1607,15 @@ export default function ReaderPage({
           wide screens; on a phone every option is wider than the viewport,
           so there it maps to horizontal padding instead. */}
       <div className="relative min-h-0 flex-1">
-      <div ref={containerRef} className="h-full overflow-y-auto">
+      <div ref={containerRef} className="h-full overflow-y-auto [container-type:size]">
+        {rs.progressEnabled && !hudHidden && (
+          <ChapterProgress
+            containerRef={containerRef}
+            contentKey={loaded}
+            lines={chapterInfoLines}
+            stacked={rs.chapterInfoStacked}
+          />
+        )}
         <div
           className={`mx-auto w-full py-8 md:px-10 ${
             { full: "px-4", medium: "px-8", narrow: "px-12" }[rs.width]
@@ -1443,7 +1661,7 @@ export default function ReaderPage({
                     <p
                       key={si}
                       data-seg={`${ch.ordinal}-${si}`}
-                      className="mb-4 rounded border border-dashed border-zinc-800 px-2 py-1 text-zinc-600 line-through decoration-zinc-700"
+                      className="mb-4 rounded border [overflow-wrap:anywhere] border-dashed border-zinc-800 px-2 py-1 text-zinc-600 line-through decoration-zinc-700"
                       style={{ fontSize: rs.fontSize * 0.85, lineHeight: rs.lineHeight }}
                     >
                       {text}
@@ -1465,9 +1683,9 @@ export default function ReaderPage({
                     onClick={() => void player.playAt(ch.ordinal, si)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setParaMenu({ x: e.clientX, y: e.clientY, idx: ch.idx, text });
+                      setParaMenu({ x: e.clientX, y: e.clientY, idx: ch.idx, chapter: ch.ordinal, segment: si, text });
                     }}
-                    className={`mb-4 cursor-pointer rounded px-2 py-1 transition-colors ${
+                    className={`mb-4 cursor-pointer rounded px-2 py-1 transition-colors [overflow-wrap:anywhere] ${
                       isActive ? "bg-zinc-900" : "hover:bg-zinc-900/50"
                     } ${bookmarked ? "shadow-[inset_2px_0_0_#f97316]" : ""}`}
                     style={{
@@ -1497,21 +1715,49 @@ export default function ReaderPage({
             </section>
           ))}
           <div ref={sentinelRef} className="h-8" />
+          {loaded.length === 0 && (
+            <p className="py-8 text-center text-sm text-zinc-500">Loading chapter…</p>
+          )}
+          {nextError && (
+            <div className="space-y-3 py-8 text-center text-sm text-zinc-500">
+              <p className="[overflow-wrap:anywhere]">Could not load the next chapter. {nextError}</p>
+              <button
+                onClick={() => {
+                  setNextError("");
+                  setLoaded((prev) => [...prev]); // re-arms the bottom sentinel
+                }}
+                className="rounded-md bg-zinc-800 px-4 py-2 text-zinc-300 hover:bg-zinc-700"
+              >
+                Try again
+              </button>
+            </div>
+          )}
           {loaded.length > 0 &&
             loaded[loaded.length - 1].ordinal + 1 >= meta.length && (
               <p className="py-8 text-center text-sm text-zinc-600">
-                — End of available chapters —
+                End of available chapters
               </p>
             )}
         </div>
       </div>
-      {rs.progressEnabled && (
-        <ChapterProgress
-          containerRef={containerRef}
-          contentKey={loaded}
-          lines={chapterInfoLines}
-          stacked={rs.chapterInfoStacked}
-        />
+      {hudHidden && (
+        <div className="absolute bottom-3 right-3 z-20 flex gap-1 rounded-full border border-zinc-800 bg-zinc-900/95 p-1">
+          <button
+            onClick={togglePlay}
+            className="rounded-full p-2.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            aria-label={speaking ? "Pause" : "Play"}
+          >
+            {speaking ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <button
+            onClick={() => setHud(false)}
+            className="rounded-full p-2.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            title="Show controls (H)"
+            aria-label="Show controls"
+          >
+            <CollapseIcon />
+          </button>
+        </div>
       )}
       {paraMenu && (
         <>
@@ -1520,10 +1766,20 @@ export default function ReaderPage({
             className="fixed z-50 w-64 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900 text-sm shadow-xl"
             style={{
               left: Math.max(8, Math.min(paraMenu.x, window.innerWidth - 264)),
-              top: Math.max(8, Math.min(paraMenu.y, window.innerHeight - 140)),
+              top: Math.max(8, Math.min(paraMenu.y, window.innerHeight - 200)),
             }}
           >
             <p className="truncate px-3 pt-2 text-xs text-zinc-500">{paraMenu.text}</p>
+            <button
+              onClick={() => {
+                saveSpot(paraMenu.chapter, paraMenu.segment, true);
+                setParaMenu(null);
+              }}
+              className="block w-full px-3 py-2 text-left hover:bg-zinc-800"
+            >
+              Set as my spot
+              <span className="block text-xs text-zinc-500">Continue Reading opens here</span>
+            </button>
             <button onClick={() => void hide("here")} className="block w-full px-3 py-2 text-left hover:bg-zinc-800">
               Hide this paragraph
             </button>
@@ -1533,6 +1789,32 @@ export default function ReaderPage({
             </button>
           </div>
         </>
+      )}
+      {toast && (
+        <div
+          role="status"
+          className="absolute bottom-16 left-1/2 z-30 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm shadow-xl"
+        >
+          <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]">{toast.text}</span>
+          {toast.undo && (
+            <button
+              onClick={() => {
+                setToast(null);
+                toast.undo?.();
+              }}
+              className="shrink-0 py-1 font-medium text-orange-400 hover:text-orange-300"
+            >
+              Undo
+            </button>
+          )}
+          <button
+            onClick={() => setToast(null)}
+            className="shrink-0 rounded p-1 text-zinc-500 hover:text-zinc-200"
+            aria-label="Dismiss"
+          >
+            <CloseIcon width={14} height={14} />
+          </button>
+        </div>
       )}
       {undoHide !== null && (
         <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm shadow-xl">
@@ -1546,7 +1828,7 @@ export default function ReaderPage({
 
       {/* Player bar. Voice/speed/pitch/sleep sit inline on wide screens and
           fold into a popover panel above the bar on phone widths. */}
-      <footer className="relative border-t border-zinc-800 bg-zinc-900">
+      <footer className={`${hudHidden ? "hidden" : ""} relative z-20 border-t border-zinc-800 bg-zinc-900`}>
         {ttsOpen && (
           <div className="absolute inset-x-0 bottom-full space-y-3 border-t border-zinc-800 bg-zinc-900 p-4 shadow-[0_-8px_24px_rgba(0,0,0,0.5)] md:hidden">
             <select
@@ -1605,15 +1887,11 @@ export default function ReaderPage({
 
         <div className="flex items-center gap-2 px-3 py-2 md:gap-3 md:px-4">
           <button
-            onClick={() => {
-              if (player.playing) player.toggle();
-              else if (active) void player.playAt(active.chapter, active.segment);
-              else if (loaded[0]) void player.playAt(loaded[0].ordinal, 0);
-            }}
+            onClick={togglePlay}
             className="flex items-center gap-2 rounded-md bg-orange-600 px-4 py-1.5 text-sm font-medium hover:bg-orange-500"
             title="Play/Pause (Space)"
           >
-            {player.playing && !player.paused ? (
+            {speaking ? (
               <>
                 <PauseIcon /> Pause
               </>

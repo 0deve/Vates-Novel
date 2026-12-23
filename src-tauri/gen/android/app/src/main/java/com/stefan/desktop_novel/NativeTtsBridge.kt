@@ -117,7 +117,7 @@ class NativeTtsBridge(context: Context, private val webView: WebView) {
     tts.stop()
   }
 
-  /** Called from MainActivity.onDestroy — releases the engine connection. */
+  /** Called from MainActivity.onDestroy; releases the engine connection. */
   fun shutdown() {
     tts.shutdown()
   }

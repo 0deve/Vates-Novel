@@ -1,7 +1,11 @@
 // Small "% through this chapter" label over the reader. Owns its scroll
 // listener so scrolling doesn't re-render the whole reader.
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { loadReaderSettings, saveReaderSettings } from "../lib/settings";
+
+// press this long before the label can be dragged
+const HOLD_MS = 350;
+const MOVE_SLOP = 8;
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
@@ -39,9 +43,13 @@ export default function ChapterProgress({ containerRef, contentKey, lines, stack
     const s = loadReaderSettings();
     return { x: s.progressX, y: s.progressY };
   });
+  const [dragging, setDragging] = useState(false);
   const areaRef = useRef<HTMLDivElement | null>(null);
   const labelRef = useRef<HTMLDivElement | null>(null);
-  const grabRef = useRef<{ dx: number; dy: number } | null>(null);
+  const grabRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const holdRef = useRef(0);
+  const draggingRef = useRef(false);
+  const draggedRef = useRef(false);
   const posRef = useRef(pos);
 
   useEffect(() => {
@@ -63,28 +71,67 @@ export default function ChapterProgress({ containerRef, contentKey, lines, stack
     };
   }, [containerRef, contentKey]);
 
+  useEffect(() => () => window.clearTimeout(holdRef.current), []);
+
+  // react's touchmove is passive, and only a blocked one keeps a drag from scrolling
+  const setLabel = useCallback((el: HTMLDivElement | null) => {
+    labelRef.current = el;
+    el?.addEventListener(
+      "touchmove",
+      (e) => {
+        if (draggingRef.current) e.preventDefault();
+      },
+      { passive: false },
+    );
+  }, []);
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    grabRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!e.isPrimary || e.button !== 0) return;
+    const el = e.currentTarget;
+    const { pointerId, clientX, clientY } = e;
+    const rect = el.getBoundingClientRect();
+    grabRef.current = {
+      x: clientX,
+      y: clientY,
+      dx: clientX - rect.left,
+      dy: clientY - rect.top,
+    };
+    draggedRef.current = false;
+    window.clearTimeout(holdRef.current);
+    holdRef.current = window.setTimeout(() => {
+      draggingRef.current = true;
+      draggedRef.current = true;
+      setDragging(true);
+      el.setPointerCapture(pointerId);
+    }, HOLD_MS);
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const grab = grabRef.current;
+    if (!grab) return;
+    if (!draggingRef.current) {
+      // moved before the hold: it's a scroll, not a drag
+      if (Math.hypot(e.clientX - grab.x, e.clientY - grab.y) > MOVE_SLOP) onPointerEnd();
+      return;
+    }
     const area = areaRef.current?.getBoundingClientRect();
-    const label = labelRef.current?.getBoundingClientRect();
-    if (!grab || !area || !label) return;
+    const label = labelRef.current;
+    if (!area || !label) return;
+    // offset size ignores the drag scale-up
     const next = {
-      x: clamp01((e.clientX - area.left - grab.dx) / (area.width - label.width)),
-      y: clamp01((e.clientY - area.top - grab.dy) / (area.height - label.height)),
+      x: clamp01((e.clientX - area.left - grab.dx) / (area.width - label.offsetWidth)),
+      y: clamp01((e.clientY - area.top - grab.dy) / (area.height - label.offsetHeight)),
     };
     posRef.current = next;
     setPos(next);
   };
 
-  const onPointerUp = () => {
-    if (!grabRef.current) return;
+  const onPointerEnd = () => {
+    window.clearTimeout(holdRef.current);
     grabRef.current = null;
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
     saveReaderSettings({
       ...loadReaderSettings(),
       progressX: posRef.current.x,
@@ -96,38 +143,47 @@ export default function ChapterProgress({ containerRef, contentKey, lines, stack
   const items = lines(at.ordinal, at.percent);
   if (items.length === 0) return null;
 
-  // Translating by its own fraction keeps the label inside the area at both edges.
+  // inside the scroller, so a swipe that starts on the label still scrolls
   return (
-    <div
-      ref={areaRef}
-      className="pointer-events-none absolute inset-y-2 left-2 right-4"
-    >
+    <div className="pointer-events-none sticky top-0 z-10 h-0">
       <div
-        ref={labelRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        // Keep a drag near the screen edge from opening the chapter panel.
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
-        title="Drag to move"
-        className="pointer-events-auto absolute cursor-move touch-none select-none rounded bg-zinc-950/70 px-1.5 py-0.5 text-xs tabular-nums text-zinc-500"
-        style={{
-          left: `${pos.x * 100}%`,
-          top: `${pos.y * 100}%`,
-          transform: `translate(${-pos.x * 100}%, ${-pos.y * 100}%)`,
-        }}
+        ref={areaRef}
+        className={`absolute inset-x-2 top-2 h-[calc(100cqh-1rem)] rounded-lg ${
+          dragging ? "outline-1 outline-dashed outline-orange-500/40" : ""
+        }`}
       >
-        {stacked ? (
-          items.map((t, i) => (
-            <div key={i} className={i === 0 ? "" : "text-zinc-600"}>
-              {t}
-            </div>
-          ))
-        ) : (
-          items.join(" · ")
-        )}
+        <div
+          ref={setLabel}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+          onContextMenu={(e) => e.preventDefault()}
+          // a drag near the screen edge must not open the chapter panel
+          onTouchEnd={(e) => {
+            if (draggedRef.current) e.stopPropagation();
+          }}
+          title="Hold, then drag to move"
+          // w-max: without it the label is squeezed and wraps near the right edge
+          className={`pointer-events-auto absolute w-max max-w-full cursor-grab select-none rounded px-1.5 py-0.5 text-xs tabular-nums transition-[scale,background-color,color,box-shadow] ${
+            dragging
+              ? "scale-110 cursor-grabbing bg-zinc-900 text-orange-400 shadow-xl ring-2 ring-orange-500"
+              : "bg-zinc-950/90 text-zinc-500"
+          }`}
+          style={{
+            left: `${pos.x * 100}%`,
+            top: `${pos.y * 100}%`,
+            transform: `translate(${-pos.x * 100}%, ${-pos.y * 100}%)`,
+          }}
+        >
+          {stacked
+            ? items.map((t, i) => (
+                <div key={i} className={i === 0 || dragging ? "" : "text-zinc-600"}>
+                  {t}
+                </div>
+              ))
+            : items.join(" · ")}
+        </div>
       </div>
     </div>
   );

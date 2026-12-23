@@ -138,11 +138,11 @@ export async function startDownloadAll(
         update({
           state: "stopped",
           message:
-            "The site is blocking requests — try again in a few minutes. Downloaded chapters are kept.",
+            "The site is down or blocking requests. Try again in a few minutes. Downloaded chapters are kept.",
         });
         return true;
       }
-      // A failure usually means the site is pushing back — give it a moment
+      // A failure usually means the site is pushing back; give it a moment
       // before the next request instead of hammering on.
       await sleep(1500 * consecutive);
     }
@@ -186,7 +186,7 @@ export async function startDownloadAll(
     );
     update({
       state: "done",
-      message: `${failedChapters.length} chapters failed — run Download All again to retry them.`,
+      message: `${failedChapters.length} chapters failed. Download again to retry them.`,
     });
   } else {
     update({ state: "done", message: "All chapters downloaded." });

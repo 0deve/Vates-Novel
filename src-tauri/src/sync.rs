@@ -1,6 +1,6 @@
 //! HTTP client for the progress-sync server (sync-server/ in the repo).
 //! Requests go through reqwest rather than the webview's fetch so they are
-//! not subject to CORS or Android's cleartext policy — identical behavior
+//! not subject to CORS or Android's cleartext policy; identical behavior
 //! on desktop and Android. The payload is opaque here; building and
 //! merging progress documents lives in src/lib/sync.ts.
 

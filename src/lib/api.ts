@@ -87,8 +87,12 @@ export const cacheSegments = (
 ) => invoke<CacheReport>("cache_segments", { segments, voice, rate, pitch });
 
 /** Update the OS media overlay (SMTC/MPRIS). */
-export const mediaUpdate = (title: string, artist: string, playing: boolean) =>
-  invoke<void>("media_update", { title, artist, playing }).catch(() => {});
+export const mediaUpdate = (
+  title: string,
+  artist: string,
+  playing: boolean,
+  coverUrl: string | null,
+) => invoke<void>("media_update", { title, artist, playing, coverUrl }).catch(() => {});
 
 /** Open the folder holding the app's database (downloaded chapters live there). */
 export const openDataFolder = () => invoke<void>("open_data_folder");
@@ -103,7 +107,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /** Parse a local .epub/.pdf/.txt file into a fully self-contained novel.
- * Takes the file's bytes — the Rust side never sees a path, so this works
+ * Takes the file's bytes; the Rust side never sees a path, so this works
  * with Android's content:// picker URIs too. Base64, since Android's IPC
  * can't carry a raw body. */
 export const importLocalNovel = (

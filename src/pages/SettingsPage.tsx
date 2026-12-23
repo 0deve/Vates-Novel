@@ -57,8 +57,7 @@ function ReadingSection() {
     <section className="space-y-3">
       <h2 className="text-xl font-semibold">Reading</h2>
       <p className="text-sm text-zinc-500">
-        Appearance of the reader screen. Applies the next time a reader is
-        opened.
+        How the reader looks. Changes apply the next time you open a chapter.
       </p>
 
       <div className="grid max-w-xl grid-cols-[6.5rem_1fr] items-center gap-x-3 gap-y-3 text-sm sm:grid-cols-[8rem_1fr] sm:gap-x-4">
@@ -136,7 +135,7 @@ function ReadingSection() {
           value={rs.prefetch}
           onChange={(e) => update({ prefetch: Number(e.target.value) })}
           className={selectCls}
-          title="Silently download upcoming chapters in the background while you read, so you don't hit an offline wall"
+          title="Downloads the next chapters while you read, so you can go offline"
         >
           <option value={0}>Off</option>
           <option value={3}>Next 3 chapters</option>
@@ -184,7 +183,7 @@ function ReadingSection() {
                 if (p) update({ progressX: p.x, progressY: p.y });
               }}
               className={selectCls}
-              title="You can also drag the % anywhere in the reader"
+              title="In the reader, hold the label and drag it anywhere"
             >
               {PROGRESS_POSITIONS.map((p, i) => (
                 <option key={p.label} value={i}>
@@ -192,7 +191,7 @@ function ReadingSection() {
                 </option>
               ))}
               {progressPreset === -1 && (
-                <option value={-1}>Custom (dragged in reader)</option>
+                <option value={-1}>Custom</option>
               )}
             </select>
 
@@ -322,9 +321,8 @@ function LibrarySection() {
     <section className="space-y-3">
       <h2 className="text-xl font-semibold">Library</h2>
       <p className="text-sm text-zinc-500">
-        Automatically check your novels' sources for new chapters when the
-        app starts (at most once per chosen interval). New chapters show as
-        "+N new" badges in the Library.
+        Looks for new chapters when the app starts. Novels with new chapters
+        get a badge in the Library.
       </p>
       <label className="flex items-center gap-3 text-sm text-zinc-400">
         Check for new chapters
@@ -355,10 +353,8 @@ function LibrarySection() {
         <span>
           Clean up text
           <span className="block text-xs text-zinc-600">
-            Removes repeated tables of contents, page headers and page
-            numbers, title and author lines repeated at chapter starts, and
-            rejoins sentences broken across PDF lines, so the voice doesn't
-            read them.
+            Removes contents lists, page headers, page numbers and repeated
+            titles, and joins sentences split across PDF lines.
           </span>
         </span>
       </label>
@@ -372,9 +368,8 @@ function LibrarySection() {
         <span>
           Skip front and back matter
           <span className="block text-xs text-zinc-600">
-            Leaves out cover, title, copyright, contents, dedication, praise
-            and advert pages. Books you already imported aren't changed;
-            import them again to apply.
+            Leaves out cover, copyright, contents, dedication and advert
+            pages. Only affects new imports.
           </span>
         </span>
       </label>
@@ -408,14 +403,13 @@ function SyncSection() {
     <section className="space-y-3">
       <h2 className="text-xl font-semibold">Sync</h2>
       <p className="text-sm text-zinc-500">
-        Keep your library and reading positions in sync between devices
+        Keeps your library and reading positions the same on all your devices,
         through your own server (see{" "}
         <code className="rounded bg-zinc-900 px-1">sync-server/</code> in the
-        repo). Novels added on another device are added here automatically
-        and the newest position per novel wins. Removing a novel removes it
-        on your other devices too, unless you have read it there since.
-        Chapter downloads stay per-device, and novels imported from local
-        files still need a one-time transfer via Library Backup.
+        repo). The newest position wins. Removing a novel removes it
+        everywhere, unless you have read it on another device since.
+        Downloaded chapters are not synced. To move imported files, use
+        Library Backup.
       </p>
 
       <label className="flex items-center gap-2 text-sm text-zinc-400">
@@ -518,7 +512,7 @@ export default function SettingsPage() {
       const msg = String(e);
       setEdgeTest(
         msg.includes("403")
-          ? `Microsoft rejected the request (403): its access rules changed, so the msedge-tts crate needs an update. (${msg})`
+          ? `Microsoft refused the request (403). The app needs an update to use Edge voices again. (${msg})`
           : `Edge test failed: ${msg}`,
       );
     }
@@ -581,9 +575,8 @@ export default function SettingsPage() {
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">Pronunciation Dictionary</h2>
         <p className="text-sm text-zinc-500">
-          Global find/replace rules applied to text before it is spoken —
-          fix names, honorifics, or anything the voice mispronounces. The
-          displayed text is not changed.
+          Fix names and words the voice gets wrong. This changes what is
+          spoken, not the text on screen.
         </p>
 
         <div className="flex flex-wrap gap-2">
@@ -601,7 +594,7 @@ export default function SettingsPage() {
           />
           <label
             className="flex items-center gap-1.5 text-xs text-zinc-400"
-            title="Treat Find as a regular expression instead of literal text, e.g. Lin (Feng|Fung) to match either spelling, or use \1 in Speak as to reference a captured group."
+            title="Match a pattern instead of exact text, e.g. Lin (Feng|Fung)"
           >
             <input
               type="checkbox"
@@ -619,14 +612,12 @@ export default function SettingsPage() {
           </button>
         </div>
         <p className="text-xs text-zinc-600">
-          By default Find is matched literally, anywhere it appears. Turn on{" "}
-          <span className="text-zinc-400">regex</span> to match a pattern
-          instead — e.g. a name with multiple spellings, an optional
-          honorific, or a whole word only when followed by punctuation.
-          Speak as can then use{" "}
+          Find matches the exact text anywhere. Turn on{" "}
+          <span className="text-zinc-400">regex</span> to match a pattern, like
+          a name with two spellings. Use{" "}
           <code className="rounded bg-zinc-900 px-1">$1</code>,{" "}
-          <code className="rounded bg-zinc-900 px-1">$2</code> etc. to reuse
-          parts of the match.
+          <code className="rounded bg-zinc-900 px-1">$2</code> in Speak as to
+          reuse parts of the match.
         </p>
 
         {rules.length > 0 ? (
@@ -660,17 +651,14 @@ export default function SettingsPage() {
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">Audio Cache</h2>
         <p className="text-sm text-zinc-500">
-          Synthesized audio is cached on disk so re-listening is instant and
-          works offline. Chapters you download for offline listening (from the
-          reader's chapter list) are kept separately, where the system won't
-          clear them; clearing here removes both. Clear it to free space or
-          after changing dictionary rules.
+          Audio you have listened to is saved, so it plays again without the
+          internet. Clearing frees up space and also removes chapters you
+          downloaded for offline listening.
         </p>
         {audioTotal && audioTotal.chapters > 0 && (
           <p className="text-sm text-zinc-400">
             {audioTotal.chapters} chapter
-            {audioTotal.chapters === 1 ? "" : "s"} downloaded for offline —{" "}
-            {formatBytes(audioTotal.bytes)}.
+            {audioTotal.chapters === 1 ? "" : "s"} downloaded for offline ({formatBytes(audioTotal.bytes)}).
           </p>
         )}
         <button
@@ -684,8 +672,8 @@ export default function SettingsPage() {
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">Edge Voices</h2>
         <p className="text-sm text-zinc-500">
-          Synthesizes a short phrase with the online Edge service, bypassing the
-          cache, and shows exactly what went wrong if it fails.
+          Checks that the online voices work, and shows the error if they
+          don't.
         </p>
         <button
           onClick={testEdge}
@@ -699,10 +687,9 @@ export default function SettingsPage() {
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">Library Backup</h2>
         <p className="text-sm text-zinc-500">
-          Export every novel in your library — including downloaded chapter
-          content, pronunciation rules, collections and bookmarks — to a single
-          JSON file, and restore it later or on another machine. Importing
-          never overwrites a novel already in your library.
+          Saves your whole library to one file: novels, downloaded chapters,
+          pronunciation rules, collections and bookmarks. Importing never
+          overwrites a novel you already have.
         </p>
         <div className="flex gap-2">
           <button
@@ -723,8 +710,7 @@ export default function SettingsPage() {
       <section className="space-y-3">
         <h2 className="text-xl font-semibold">Logs</h2>
         <p className="text-sm text-zinc-500">
-          Failed downloads, source errors, TTS problems and crashes are written
-          to a log. Open it to see what went wrong, or export it to share.
+          Errors and crashes are saved here. You can export the log to share it.
         </p>
         <button
           onClick={openLogViewer}

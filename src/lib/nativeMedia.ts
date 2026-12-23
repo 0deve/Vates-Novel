@@ -5,6 +5,7 @@
 
 interface NativeMediaInterface {
   playbackUpdate(title: string, chapter: string, playing: boolean): void;
+  playbackCover(data: string): void;
   playbackStop(): void;
   downloadUpdate(title: string, done: number, total: number): void;
   downloadEnd(): void;
@@ -25,7 +26,7 @@ declare global {
 
 export const hasNativeMedia = (): boolean => !!window.NativeMedia;
 
-// The notification only needs updating when something it shows changes —
+// The notification only needs updating when something it shows changes;
 // not on every spoken segment.
 let lastPlayback = "";
 
@@ -40,7 +41,16 @@ export function playbackUpdate(
   try {
     window.NativeMedia?.playbackUpdate(title, chapter, playing);
   } catch {
-    // bridge gone (page reloading) — nothing to do
+    // bridge gone (page reloading); nothing to do
+  }
+}
+
+/** book cover as a data: URL, or "" for none */
+export function playbackCover(data: string): void {
+  try {
+    window.NativeMedia?.playbackCover(data);
+  } catch {
+    // ignore
   }
 }
 

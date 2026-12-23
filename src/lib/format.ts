@@ -23,10 +23,4 @@ export function formatMinutes(min: number): string {
   return h >= 24 || m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
-/** Neural voices speak about this many words a minute at 1.0x. */
-export const TTS_BASE_WPM = 160;
-
-/** Listening speed for a TTS rate offset (-50..200 = 0.5x..3x). */
-export const ttsWpm = (rate: number) => TTS_BASE_WPM * Math.max(0.1, 1 + rate / 100);
-
 export const countWords = (text: string) => (text.match(/\S+/g) ?? []).length;

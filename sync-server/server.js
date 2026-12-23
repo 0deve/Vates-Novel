@@ -29,7 +29,7 @@ try {
 } catch {
   // Bind-mounted dirs created by docker are root-owned; we run as node (1000).
   console.error(
-    `WARNING: ${DATA_DIR} is not writable by this user — uploads will fail ` +
+    `WARNING: ${DATA_DIR} is not writable by this user; uploads will fail ` +
       `with 500 until you run: sudo chown -R 1000:1000 <stack-dir>/data`,
   );
 }

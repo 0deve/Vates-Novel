@@ -178,7 +178,7 @@ export async function startAudioDownload(
     currentChapterId: null,
     currentTitle: "",
     message: cancelled
-      ? `Stopped — ${job.done} chapter${job.done === 1 ? "" : "s"} kept.`
+      ? `Stopped. ${job.done} chapter${job.done === 1 ? "" : "s"} kept.`
       : `${job.done} chapter${job.done === 1 ? "" : "s"} ready for offline listening.`,
   });
   return true;

@@ -17,7 +17,7 @@ import { loadShelfPrefs, saveShelfPrefs } from "../lib/shelf";
 import { loadImportSettings } from "../lib/settings";
 import ShelfView from "../components/shelf/ShelfView";
 import BookCustomizer from "../components/shelf/BookCustomizer";
-import { EditIcon } from "../components/icons";
+import { CloseIcon, EditIcon } from "../components/icons";
 import type { LibraryNovel } from "../types";
 
 type SortBy = "recent" | "read" | "title" | "author" | "progress";
@@ -35,6 +35,9 @@ function completion(n: LibraryNovel): number {
   return Math.min(1, n.last_read_chapter / n.chapter_count);
 }
 
+const LOADING = "Loading…";
+const EMPTY = "Your library is empty. Add novels from Browse.";
+
 interface Props {
   onOpen: (novelId: number) => void;
 }
@@ -46,7 +49,7 @@ export default function LibraryPage({ onOpen }: Props) {
   const [activeCollection, setActiveCollection] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortBy>("recent");
-  const [status, setStatus] = useState("Loading…");
+  const [status, setStatus] = useState(LOADING);
   const [importing, setImporting] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [view, setView] = useState(() => loadShelfPrefs().view);
@@ -63,7 +66,8 @@ export default function LibraryPage({ onOpen }: Props) {
         setNovels(n);
         setCollections(c);
         setCollectionMap(m);
-        setStatus(n.length ? "" : "Library is empty — add novels from Browse.");
+        // keep the result of an import or update check on screen
+        setStatus((s) => (!n.length ? EMPTY : s === LOADING || s === EMPTY ? "" : s));
       })
       .catch((e) => setStatus(`Failed to load library: ${e}`));
 
@@ -105,6 +109,7 @@ export default function LibraryPage({ onOpen }: Props) {
     setCheckingUpdates(true);
     let novelsWithNew = 0;
     let chaptersAdded = 0;
+    let failed = 0;
     for (let i = 0; i < targets.length; i++) {
       const n = targets[i];
       setStatus(`Checking for updates… (${i + 1}/${targets.length}) ${n.title}`);
@@ -116,14 +121,15 @@ export default function LibraryPage({ onOpen }: Props) {
           chaptersAdded += added;
         }
       } catch {
-        // Skip novels that fail (offline, rate-limited, site changed) —
-        // the rest of the batch still gets checked.
+        // offline, rate-limited or the site is down; still check the rest
+        failed++;
       }
     }
+    const missed = failed ? ` ${failed} of ${targets.length} could not be checked.` : "";
     setStatus(
-      novelsWithNew > 0
+      (novelsWithNew > 0
         ? `Found ${chaptersAdded} new chapter${chaptersAdded === 1 ? "" : "s"} across ${novelsWithNew} novel${novelsWithNew === 1 ? "" : "s"}.`
-        : "No new chapters found — everything is up to date.",
+        : "No new chapters.") + missed,
     );
     setCheckingUpdates(false);
     await reload();
@@ -263,8 +269,9 @@ export default function LibraryPage({ onOpen }: Props) {
               onClick={() => removeCollection(c)}
               className="rounded-full px-2 py-1 opacity-60 hover:opacity-100"
               title={`Delete "${c.name}"`}
+              aria-label={`Delete "${c.name}"`}
             >
-              ×
+              <CloseIcon width={12} height={12} />
             </button>
           </span>
         ))}

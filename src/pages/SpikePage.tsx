@@ -108,14 +108,14 @@ export default function SpikePage() {
       return;
     }
 
-    setStatus("Synthesizing…");
+    setStatus("Loading…");
     try {
       const t0 = performance.now();
       const res = await synthesize(text, voice, rate, pitch);
       const ms = Math.round(performance.now() - t0);
       setBoundaries(res.word_boundaries);
       setStatus(
-        `Synthesized in ${ms}ms — ${res.word_boundaries.length} word boundaries`,
+        `Ready in ${ms} ms`,
       );
 
       const audio = new Audio(audioUrlFromBase64(res.audio_base64, res.mime));
@@ -136,7 +136,7 @@ export default function SpikePage() {
       audio.onplay = () => (rafRef.current = requestAnimationFrame(tick));
       await audio.play();
     } catch (e) {
-      setStatus(`Synthesis failed: ${e}`);
+      setStatus(`Could not play: ${e}`);
     }
   }
 
@@ -217,7 +217,7 @@ export default function SpikePage() {
           disabled={!voice}
           className="rounded-md bg-orange-600 px-4 py-2 text-sm font-medium hover:bg-orange-500 disabled:opacity-50"
         >
-          Synthesize &amp; Play
+          Play
         </button>
         <button
           onClick={stop}

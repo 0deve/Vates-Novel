@@ -2,11 +2,11 @@
 // (sync-server/ in the repo). Each device uploads its own progress document
 // keyed by a random device id; merging happens here, client-side:
 // last-write-wins per novel on the position_updated_at clock, which only
-// savePosition ever sets — so merely opening a reader on one device never
+// savePosition ever sets; so merely opening a reader on one device never
 // beats real reading done on another.
 //
 // Library membership is last-write-wins too, between a novel's presence clock
-// (added, or read — see presenceOf) and the deletion tombstone another device
+// (added, or read; see presenceOf) and the deletion tombstone another device
 // wrote when it was removed. Without the tombstones a doc could only say what
 // a device has, and any device still listing a novel would add it straight
 // back after you removed it.
@@ -135,7 +135,7 @@ const clockOf = (e: ProgressEntry) =>
 
 const newer = (a: string, b: string) => (a > b ? a : b);
 
-/** When a device last claimed this novel belongs in the library — added, or
+/** When a device last claimed this novel belongs in the library; added, or
  * read. A tombstone older than this loses, so removing a novel on one device
  * never wipes one you have kept reading on another. */
 const presenceOf = (e: ProgressEntry) => newer(e.added_at ?? "", clockOf(e));
@@ -179,7 +179,7 @@ function saneDeletion(d: DeletionEntry): boolean {
 async function buildDoc(s: SyncSettings): Promise<ProgressDoc> {
   const db = await getDb();
   await pruneDeletions();
-  // Every novel, read or not — the doc doubles as the library membership
+  // Every novel, read or not; the doc doubles as the library membership
   // list so other devices can auto-add what this one has, and the tombstones
   // say which novels are gone rather than never-had.
   const novels = await db.select<ProgressEntry[]>(
@@ -220,7 +220,7 @@ async function pullAndMerge(
 
   // Per novel across all other devices: the best remote position, the newest
   // membership claim, and the newest removal. Clocks ahead of real time
-  // (device with a broken clock, or a tampered doc) are ignored — they would
+  // (device with a broken clock, or a tampered doc) are ignored; they would
   // win every merge forever.
   const maxClock = new Date(Date.now() + 24 * 3600 * 1000)
     .toISOString()
@@ -274,7 +274,7 @@ async function pullAndMerge(
   );
 
   // Removals first. A tombstone is weighed against the newest membership
-  // claim anywhere — this device's and every other device's — so a novel
+  // claim anywhere; this device's and every other device's; so a novel
   // re-added or read after the removal is never dropped here only to be
   // fetched back on the next sync.
   let removed = 0;
@@ -320,13 +320,13 @@ async function pullAndMerge(
 
   // Novels other devices have that this one doesn't: re-fetch the details
   // from the source and add them, then adopt the remote position. Imported
-  // novels (source "local") are skipped — their content exists only on the
+  // novels (source "local") are skipped; their content exists only on the
   // device that imported them, so there is nothing to fetch it from.
   const localKeys = new Set(locals.map(keyOf));
   let added = 0;
   for (const [key, r] of best) {
     if (localKeys.has(key) || r.source_id === "local") continue;
-    // Removed more recently than any claim that it belongs in the library —
+    // Removed more recently than any claim that it belongs in the library;
     // adding it back is exactly the resurrection the tombstones prevent.
     const tomb = tombstones.get(key) ?? "";
     if (tomb !== "" && tomb >= (presence.get(key) ?? "")) continue;
@@ -354,7 +354,7 @@ async function pullAndMerge(
       }
       added++;
     } catch {
-      // source unreachable or unknown in this build — retried next sync
+      // source unreachable or unknown in this build; retried next sync
     }
   }
   return { applied, added, removed };

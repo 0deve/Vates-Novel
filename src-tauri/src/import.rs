@@ -1,5 +1,5 @@
 //! Local file import: turns a user-supplied .epub, .pdf or .txt file into a fully
-//! self-contained "novel" (all chapters already have content — there's no
+//! self-contained "novel" (all chapters already have content; there's no
 //! live source to download the rest from later).
 
 use crate::import_clean::{self, ImportOptions};
@@ -466,7 +466,7 @@ pub(crate) fn import_epub(bytes: &[u8]) -> Result<ImportedNovel, String> {
         .select(&sel("rootfile"))
         .next()
         .and_then(|e| e.value().attr("full-path"))
-        .ok_or("container.xml has no rootfile — not a valid EPUB")?
+        .ok_or("Not a valid EPUB (container.xml has no rootfile)")?
         .to_string();
 
     let opf_xml = zip_read_text(&mut zip, &opf_path)?;

@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.PowerManager
@@ -97,6 +98,7 @@ class PlaybackService : Service() {
       MediaMetadataCompat.Builder()
         .putString(MediaMetadataCompat.METADATA_KEY_TITLE, chapter.ifEmpty { title })
         .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, title)
+        .apply { cover?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
         .build()
     )
     session?.setPlaybackState(
@@ -122,6 +124,9 @@ class PlaybackService : Service() {
     )
   }
 
+  /** Redraw with the current cover. */
+  fun refresh() = update(title, chapter, playing)
+
   fun shutdown() {
     wakeLock?.takeIf { it.isHeld }?.release()
     wifiLock?.takeIf { it.isHeld }?.release()
@@ -146,6 +151,7 @@ class PlaybackService : Service() {
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle(title)
       .setContentText(chapter)
+      .setLargeIcon(cover)
       .setSmallIcon(if (playing) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause)
       .setContentIntent(openIntent)
       .setOngoing(playing)
@@ -167,6 +173,8 @@ class PlaybackService : Service() {
   }
 
   private fun emit(action: String) {
+    // paused playback holds no wake lock; keep the cpu up until speech starts
+    if (action == "play" || action == "toggle") wakeLock?.acquire(WAKE_FOR_ACTION_MS)
     MediaControlBridge.instance?.emitAction(action)
   }
 
@@ -189,6 +197,9 @@ class PlaybackService : Service() {
     const val ACTION_SHUTDOWN = "com.stefan.desktop_novel.playback.SHUTDOWN"
     private const val CHANNEL_ID = "tts_playback"
     private const val NOTIFICATION_ID = 201
+    private const val WAKE_FOR_ACTION_MS = 30_000L
+
+    @Volatile var cover: Bitmap? = null
 
     @Volatile var instance: PlaybackService? = null
   }

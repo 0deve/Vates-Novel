@@ -2,6 +2,10 @@ package com.stefan.desktop_novel
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
@@ -24,14 +28,49 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
     instance = this
   }
 
+  private var activityVisible = true
+  // the page was told it's visible while the app is in the background
+  private var forcedVisible = false
+
   fun emitAction(action: String) {
     val js =
       "window.dispatchEvent(new CustomEvent('native-media', { detail: { action: '$action' } }))"
-    webView.post { webView.evaluateJavascript(js, null) }
+    webView.post {
+      wakePage()
+      webView.evaluateJavascript(js, null)
+    }
+  }
+
+  // chromium freezes a page that stays hidden and silent for a few minutes, so
+  // a headset play after a long pause only ran once the app was opened.
+  private fun wakePage() {
+    if (activityVisible || forcedVisible) return
+    forcedVisible = true
+    webView.onResume()
+    webView.dispatchWindowVisibilityChanged(View.VISIBLE)
+  }
+
+  private fun restPage() {
+    if (!forcedVisible) return
+    forcedVisible = false
+    webView.dispatchWindowVisibilityChanged(View.GONE)
+    webView.onPause()
+  }
+
+  fun onActivityStart() {
+    // back to hidden first, so the real change to visible repaints the page
+    restPage()
+    activityVisible = true
+  }
+
+  fun onActivityStop() {
+    activityVisible = false
   }
 
   @JavascriptInterface
   fun playbackUpdate(title: String, chapter: String, playing: Boolean) {
+    // paused in the background: let the page rest until the next button press
+    if (!playing) webView.post { if (!activityVisible) restPage() }
     val running = PlaybackService.instance
     if (running != null) {
       running.update(title, chapter, playing)
@@ -47,9 +86,30 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
     }
   }
 
+  /** Cover for the playback notification as a data: URL; empty clears it. */
+  @JavascriptInterface
+  fun playbackCover(data: String) {
+    PlaybackService.cover = if (data.isEmpty()) null else decodeCover(data)
+    PlaybackService.instance?.refresh()
+  }
+
+  private fun decodeCover(data: String): Bitmap? =
+    try {
+      val bytes = Base64.decode(data.substringAfter("base64,"), Base64.DEFAULT)
+      val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+      // custom covers can be several megapixels
+      opts.inSampleSize = maxOf(1, maxOf(opts.outWidth, opts.outHeight) / COVER_PX)
+      opts.inJustDecodeBounds = false
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    } catch (e: IllegalArgumentException) {
+      null
+    }
+
   @JavascriptInterface
   fun playbackStop() {
     PlaybackService.instance?.shutdown()
+    webView.post { if (!activityVisible) restPage() }
   }
 
   @JavascriptInterface
@@ -98,6 +158,7 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
   }
 
   companion object {
+    private const val COVER_PX = 512
     @Volatile var instance: MediaControlBridge? = null
   }
 }

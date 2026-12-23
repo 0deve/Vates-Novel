@@ -2,7 +2,7 @@
 //!
 //! Uses the `msedge-tts` crate (blocking client) wrapped in `spawn_blocking`.
 //! Synthesis returns MP3 bytes plus WordBoundary events extracted from the
-//! Edge metadata stream — these drive exact highlighting in the reader; no
+//! Edge metadata stream. These drive exact highlighting in the reader, no
 //! timing estimation anywhere.
 //!
 //! Synthesized audio is cached on disk (app cache dir), keyed by
@@ -25,7 +25,7 @@ use tauri::Manager;
 
 #[derive(Serialize, Clone)]
 pub struct VoiceInfo {
-    /// Full voice name understood by the Edge API — pass this to `synthesize`.
+    /// Full voice name understood by the Edge API; pass this to `synthesize`.
     pub name: String,
     /// e.g. "en-US-AriaNeural"
     pub short_name: String,

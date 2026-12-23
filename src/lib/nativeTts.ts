@@ -106,7 +106,7 @@ let utteranceCounter = 0;
  * (-50..50) use the same scales as the Edge synthesis commands and are
  * mapped to engine multipliers here. Returns null if the engine refused.
  *
- * Note: neither engine supports a real pause here — callers implement
+ * Note: neither engine supports a real pause here; callers implement
  * pause as stop + re-speak of the current segment.
  */
 export function speakDevice(
@@ -170,7 +170,7 @@ export function speakDevice(
   u.rate = Math.min(10, Math.max(0.1, 1 + rate / 100));
   u.pitch = Math.min(2, Math.max(0, 1 + pitch / 100));
 
-  // cancel() fires end/error("interrupted") on some engines — the stopped
+  // cancel() fires end/error("interrupted") on some engines; the stopped
   // flag keeps a deliberate stop from being reported as completion/failure.
   let stopped = false;
   u.onboundary = (e) => {

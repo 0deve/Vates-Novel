@@ -27,7 +27,7 @@ export async function maybeCheckForUpdates(intervalHours: number): Promise<void>
         reachedAny = true;
         if ((await mergeChapters(n.id, details)) > 0) foundNew = true;
       } catch {
-        // Offline / rate-limited / site changed — skip this novel silently;
+        // Offline / rate-limited / site changed; skip this novel silently;
         // the manual "Check Updates" button reports errors when wanted.
       }
     }

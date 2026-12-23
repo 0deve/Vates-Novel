@@ -14,7 +14,7 @@ class MainActivity : TauriActivity() {
   private var nativeTts: NativeTtsBridge? = null
   private var mediaBridge: MediaControlBridge? = null
 
-  // Called by WryActivity once the webview exists, before the app URL loads —
+  // Called by WryActivity once the webview exists, before the app URL loads;
   // the right moment for addJavascriptInterface.
   override fun onWebViewCreate(webView: WebView) {
     nativeTts = NativeTtsBridge(this, webView).also {
@@ -23,6 +23,16 @@ class MainActivity : TauriActivity() {
     mediaBridge = MediaControlBridge(this, webView).also {
       webView.addJavascriptInterface(it, "NativeMedia")
     }
+  }
+
+  override fun onStart() {
+    mediaBridge?.onActivityStart()
+    super.onStart()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    mediaBridge?.onActivityStop()
   }
 
   override fun onDestroy() {

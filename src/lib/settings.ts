@@ -31,6 +31,8 @@ export interface ReaderSettings {
   chapterTimeMode: "total" | "left";
   /** Show hidden paragraphs dimmed (to unhide them) instead of removing them. */
   showHidden: boolean;
+  /** Reader bars and chapter info hidden for a clean page. */
+  hudHidden: boolean;
   /** Silent reading speed for time estimates. */
   readingWpm: number;
 }
@@ -56,6 +58,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   chapterInfoStacked: true,
   chapterTimeMode: "total",
   showHidden: false,
+  hudHidden: false,
   readingWpm: 238,
 };
 

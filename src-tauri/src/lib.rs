@@ -42,11 +42,11 @@ fn open_data_folder(_app: tauri::AppHandle) -> Result<(), String> {
 /// rustls-platform-verifier, which panics unless it is handed the app's JNI
 /// context before the first TTS network call. MainActivity.onCreate
 /// (gen/android) calls this right after `super.onCreate()` has loaded the
-/// Rust library — Tauri itself never exposes the JNI context to app code,
+/// Rust library; Tauri itself never exposes the JNI context to app code,
 /// so a direct JNI export is the race-free way in. Two semver-distinct
 /// copies of the verifier live in the dependency graph (0.7 for the
 /// synthesis websocket, 0.6 via ureq for voice listing), each with its own
-/// global and jni crate — initialize both from the one env Kotlin gives us.
+/// global and jni crate; initialize both from the one env Kotlin gives us.
 /// The matching Kotlin component ships as an AAR wired up in
 /// gen/android/app/build.gradle.kts.
 #[cfg(target_os = "android")]
@@ -83,7 +83,7 @@ pub extern "system" fn Java_com_stefan_desktop_1novel_MainActivity_initTlsVerifi
 pub fn run() {
     // Both of rustls's crypto backends are feature-enabled through
     // dependency unification (ring via reqwest's rustls-tls, aws-lc-rs via
-    // msedge-tts), and rustls refuses to auto-pick when both are present —
+    // msedge-tts), and rustls refuses to auto-pick when both are present;
     // the TTS websocket would panic at its first connect. Pin ring; an Err
     // only means a provider is already installed, which is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();

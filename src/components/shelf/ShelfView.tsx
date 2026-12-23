@@ -662,7 +662,7 @@ export default function ShelfView({ novels, filtered, onOpen, onChanged }: Props
             <span key={a.id} className="flex items-center gap-1 rounded bg-zinc-800 py-0.5 pl-1 pr-0.5">
               <img src={a.data} alt="" className="h-5 w-5 object-contain" />
               {i + 1}
-              <button onClick={() => forgetSavedDecoration(a)} className="px-1 hover:text-red-400" aria-label="Delete image">×</button>
+              <button onClick={() => forgetSavedDecoration(a)} className="px-1 hover:text-red-400" aria-label="Delete image"><CloseIcon width={12} height={12} /></button>
             </span>
           ))}
         </div>

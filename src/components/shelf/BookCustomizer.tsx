@@ -215,7 +215,7 @@ export default function BookCustomizer({ novel, coverOnly = false, onClose, onSa
                     onClick={() => pickHit(h, step.target)}
                     disabled={!!busy}
                     className="group text-left disabled:opacity-50"
-                    title={`${h.title}${h.author ? ` — ${h.author}` : ""} (${h.source})`}
+                    title={`${h.title}${h.author ? ` by ${h.author}` : ""} (${h.source})`}
                   >
                     <div className="aspect-[2/3] overflow-hidden rounded bg-zinc-800 ring-orange-500 group-hover:ring-2">
                       <img

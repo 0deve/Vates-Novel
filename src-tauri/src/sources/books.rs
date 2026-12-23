@@ -39,14 +39,17 @@ fn get_bytes(c: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String
     if !status.is_success() {
         return Err(format!("HTTP {status} for {url}"));
     }
-    let bytes = resp.bytes().map_err(|e| e.to_string())?;
+    check_book(url, resp.bytes().map_err(|e| e.to_string())?.to_vec())
+}
+
+fn check_book(url: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if bytes.len() > MAX_BOOK_BYTES {
         return Err("file is too large to import".into());
     }
     if !bytes.starts_with(b"PK\x03\x04") && !bytes.starts_with(b"%PDF-") {
         return Err(format!("{url} did not return an epub/pdf file"));
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 fn no_chapters() -> Result<ChapterContent, String> {
@@ -90,8 +93,13 @@ fn parse_se_list(html: &str) -> Vec<SearchResult> {
     let name = sel(r#"[property="schema:name"]"#);
     let author = sel(r#".author [property="schema:name"]"#);
     let img = sel("img");
+    let placeholder = sel(".placeholder-cover");
     doc.select(&sel(r#"li[typeof="schema:Book"]"#))
         .filter_map(|li| {
+            // listed but not released (often still under copyright), so there's no file
+            if li.select(&placeholder).next().is_some() {
+                return None;
+            }
             let about = li.value().attr("about")?;
             let title = li.select(&name).next()?.text().collect::<String>().trim().to_string();
             let authors: Vec<String> = li
@@ -113,6 +121,17 @@ fn parse_se_list(html: &str) -> Vec<SearchResult> {
             })
         })
         .collect()
+}
+
+/// Target of a `<meta http-equiv="refresh" content="0; url=...">` tag.
+fn refresh_target(html: &str) -> Option<String> {
+    Html::parse_document(html)
+        .select(&sel(r#"meta[http-equiv="refresh"]"#))
+        .next()?
+        .value()
+        .attr("content")?
+        .split_once("url=")
+        .map(|(_, u)| u.trim().to_string())
 }
 
 impl NovelSource for StandardEbooks {
@@ -139,11 +158,16 @@ impl NovelSource for StandardEbooks {
     fn novel_details(&self, novel_url: &str) -> Result<NovelDetails, String> {
         let html = get_text(&self.client, novel_url)?;
         let doc = Html::parse_document(&html);
+        if doc.select(&sel(".ebook-placeholder")).next().is_some() {
+            return Err("Standard Ebooks lists this book but has no file for it. \
+                        It is most likely still under copyright."
+                .into());
+        }
         let title = doc
             .select(&sel(r#"h1[property="schema:name"], h1"#))
             .next()
             .map(|e| e.text().collect::<String>().trim().to_string())
-            .ok_or("book title not found — page layout may have changed")?;
+            .ok_or("book title not found, page layout may have changed")?;
         let author = doc
             .select(&sel(r#"[property="schema:author"] [property="schema:name"]"#))
             .next()
@@ -178,8 +202,11 @@ impl NovelSource for StandardEbooks {
         // /ebooks/<author>/<title>[/<translator>...] -> downloads/<author>_<title>[_...].epub
         let path = book_url.trim_end_matches('/').split("/ebooks/").nth(1).ok_or("not a book url")?;
         let file = format!("{}.epub", path.replace('/', "_"));
-        let url = format!("{SE}/ebooks/{path}/downloads/{file}?source=download");
-        Ok((file, get_bytes(&self.client, &url)?))
+        let url = format!("{SE}/ebooks/{path}/downloads/{file}");
+        // The first request answers with a "download started" page that redirects to the file.
+        let page = get_text(&self.client, &url)?;
+        let next = refresh_target(&page).ok_or("download link not found, page layout may have changed")?;
+        Ok((file, get_bytes(&self.client, &Self::abs(&next))?))
     }
 }
 
@@ -318,6 +345,19 @@ mod tests {
     }
 
     #[test]
+    fn placeholders_are_skipped_and_refresh_is_read() {
+        let li = |cover: &str| {
+            format!(
+                r#"<li typeof="schema:Book" about="/ebooks/a/b">{cover}<span property="schema:name">B</span></li>"#
+            )
+        };
+        assert_eq!(parse_se_list(&li("<img src='/c.jpg'>")).len(), 1);
+        assert_eq!(parse_se_list(&li("<div class='placeholder-cover'></div>")).len(), 0);
+        let page = r#"<head><meta http-equiv="refresh" content="0; url=/x.epub?t=1" /></head>"#;
+        assert_eq!(refresh_target(page).as_deref(), Some("/x.epub?t=1"));
+    }
+
+    #[test]
     fn standardebooks_smoke() {
         let s = StandardEbooks::new();
         let r = s.search("frankenstein").expect("search");
@@ -332,12 +372,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Gutenberg/gutendex was down for maintenance when written; run manually"]
     fn gutenberg_smoke() {
         let s = Gutenberg::new();
         let r = s.search("frankenstein").expect("search");
         let (name, bytes) = s.download_book(&r[0].novel_url).expect("download");
         let book = crate::import::import_bytes(&bytes, &name).expect("import");
         assert!(book.chapters.len() > 5);
+        println!("gutenberg ok: {} chapters", book.chapters.len());
     }
 }

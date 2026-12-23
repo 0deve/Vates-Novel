@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 // During `tauri android dev`, the CLI sets TAURI_DEV_HOST to the machine's
-// LAN IP and the app on the device loads the frontend from it — Vite must
+// LAN IP and the app on the device loads the frontend from it; Vite must
 // listen on that address (it binds localhost-only by default).
 const host = process.env.TAURI_DEV_HOST;
 

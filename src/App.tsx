@@ -31,7 +31,7 @@ type Route =
       segment: number | null;
     };
 
-/** History states are either a route or an "overlay is open" marker —
+/** History states are either a route or an "overlay is open" marker;
  * "menu" is the app drawer (handled here); other overlays (e.g. the
  * reader's chapter panel) are handled by their owners' popstate listeners.
  * The marker makes the phone's back button close the overlay first. */
@@ -45,7 +45,7 @@ const TABS = [
   { id: "spike", label: "Voice Test" },
 ] as const;
 
-/** Stable identity of a screen — animation re-runs only when this changes. */
+/** Stable identity of a screen; animation re-runs only when this changes. */
 const pageKeyOf = (r: Route) =>
   "novelId" in r ? `${r.page}-${r.novelId}` : r.page;
 
@@ -72,7 +72,7 @@ export default function App() {
   const navigate = useCallback((r: Route) => {
     if (pageKeyOf(r) !== pageKeyOf(routeRef.current)) setNavAnim("fwd");
     if (menuOpenRef.current) {
-      // The top history entry is the drawer marker — reuse it instead of
+      // The top history entry is the drawer marker; reuse it instead of
       // stacking, so back from the new page skips the open-drawer state.
       window.history.replaceState(r, "");
       setMenuOpen(false);
@@ -237,7 +237,7 @@ export default function App() {
   }
 
   // Persistent sidebar on wide viewports; on narrow ones (phones, but also a
-  // squeezed desktop window) a top bar whose menu button — or an edge swipe —
+  // squeezed desktop window) a top bar whose menu button (or an edge swipe)
   // opens a slide-in panel from the right. Width-driven, not platform-driven.
   return (
     <div

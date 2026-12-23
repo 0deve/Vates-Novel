@@ -1,4 +1,4 @@
-//! Export a novel's downloaded chapters back out to .epub or .txt — the
+//! Export a novel's downloaded chapters back out to .epub or .txt; the
 //! reverse of `import`. Best-effort like import: real-world scraped HTML is
 //! rarely perfectly strict XHTML, so a couple of common void elements are
 //! patched up before being embedded in the EPUB's XHTML chapters.
@@ -29,7 +29,7 @@ pub fn export_novel(
     let bytes = match format.as_str() {
         "epub" => export_epub(&title, author.as_deref(), &chapters)?,
         "txt" => export_txt(&title, author.as_deref(), &chapters).into_bytes(),
-        _ => return Err("Unsupported export format — choose .epub or .txt".into()),
+        _ => return Err("Unsupported export format, choose .epub or .txt".into()),
     };
     Ok(tauri::ipc::Response::new(bytes))
 }

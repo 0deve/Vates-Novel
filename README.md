@@ -30,7 +30,9 @@ one codebase with [Tauri v2](https://v2.tauri.app/), [React](https://reactjs.org
   sync server (`sync-server/`)
 - Pronunciation dictionary (global and per-novel find/replace before speech)
 - Bookmarks, find in chapter (or across all downloaded chapters), and a
-  draggable chapter progress %, each toggleable in Settings
+  chapter progress label (hold it to move it), each toggleable in Settings
+- Hide the reader controls for a clean page, and set or undo your reading spot
+  from the chapter list or by holding a paragraph
 
 ## Screenshots
 

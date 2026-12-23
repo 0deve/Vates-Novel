@@ -15,7 +15,7 @@ like Dockge or Portainer (create a stack, paste `compose.yaml`, put
    use a stack manager). All mounts in `compose.yaml` are relative to it.
 
 2. Create `.env` next to `compose.yaml` with a long random token, and
-   create `data/` yourself — if docker creates it, it's owned by root and
+   create `data/` yourself; if docker creates it, it's owned by root and
    the server (running as the unprivileged `node` user) can't write to it:
 
    ```sh
@@ -50,19 +50,19 @@ like Dockge or Portainer (create a stack, paste `compose.yaml`, put
 5. In the app, Settings -> Sync: enter `https://sync.example.com` and the
    token from `.env`, enable sync on every device.
 
-`GET /health` needs no auth — point Uptime Kuma or similar at it.
+`GET /health` needs no auth; point Uptime Kuma or similar at it.
 
 ## Notes
 
 - The container runs as the `node` user (uid 1000). If `data/` on the host
-  is owned by root or another uid you'll see EACCES in the logs — fix with
+  is owned by root or another uid you'll see EACCES in the logs; fix with
   `sudo chown -R 1000:1000 data`.
 - Data is one small JSON file per device in `data/`; deleting a file just
   makes that device re-upload on its next sync.
 - Novels and positions sync automatically: a novel added on one device is
   re-fetched from its source and added on the others at their next sync.
   Chapter downloads stay per-device. The one exception is novels imported
-  from local epub/txt files — their content exists only on the importing
+  from local epub/txt files; their content exists only on the importing
   device, so move those once via Settings -> Library Backup.
 - Removals sync as well: each doc carries tombstones alongside the novel
   list, so a removed novel stays removed instead of being re-added by a

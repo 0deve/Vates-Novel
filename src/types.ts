@@ -122,7 +122,7 @@ export interface ImportedChapter {
   html: string;
 }
 
-/** A novel parsed from a locally-imported file — fully self-contained. */
+/** A novel parsed from a locally-imported file; fully self-contained. */
 export interface ImportedNovel {
   title: string;
   author: string | null;

@@ -1,4 +1,4 @@
-// Minimal geometric icon set — deliberate placeholders, all in one file.
+// Minimal geometric icon set; deliberate placeholders, all in one file.
 // Swap any of these for custom icons without touching the pages that use them.
 import type { SVGProps } from "react";
 
@@ -94,6 +94,18 @@ export const ChevronDownIcon = (props: P) => (
 export const TuneIcon = (props: P) => (
   <svg {...base(props)}>
     <path d="M4 6h9v2H4zM17 6h3v2h-3zM13 5h2v4h-2zM4 11h3v2H4zM11 11h9v2h-9zM7 10h2v4H7zM4 16h11v2H4zM19 16h1v2h-1zM15 15h2v4h-2z" />
+  </svg>
+);
+
+export const ExpandIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z" />
+  </svg>
+);
+
+export const CollapseIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z" />
   </svg>
 );
 

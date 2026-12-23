@@ -56,12 +56,15 @@ pub fn media_update(
     title: String,
     artist: String,
     playing: bool,
+    cover_url: Option<String>,
 ) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(controls) = guard.as_mut() {
         let _ = controls.set_metadata(MediaMetadata {
             title: Some(&title),
             artist: Some(&artist),
+            // the OS loads this itself, so only real urls work
+            cover_url: cover_url.as_deref().filter(|u| u.starts_with("http")),
             ..Default::default()
         });
         let _ = controls.set_playback(if playing {

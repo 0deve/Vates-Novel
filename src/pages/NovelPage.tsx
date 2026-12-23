@@ -53,9 +53,10 @@ import {
 } from "../lib/audioDownloads";
 import { useSyncExternalStore } from "react";
 import type { ChapterMeta, NovelRow, VoiceInfo } from "../types";
-import { CheckIcon, DownloadIcon, EditIcon, HeadphonesIcon } from "../components/icons";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, EditIcon, HeadphonesIcon } from "../components/icons";
 import MigrateDialog from "../components/MigrateDialog";
-import { formatMinutes, formatWords, ttsWpm } from "../lib/format";
+import { formatMinutes, formatWords } from "../lib/format";
+import { listenMinutesForWords } from "../lib/pace";
 import { loadReaderSettings } from "../lib/settings";
 
 /** Settings a chapter's offline audio was downloaded at (the cache is keyed by these). */
@@ -335,7 +336,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
     try {
       const forExport = await fetchChaptersForExport(novelId);
       if (forExport.length === 0) {
-        setStatus("No downloaded chapters to export — download some first.");
+        setStatus("Nothing to export yet. Download some chapters first.");
         return;
       }
       const data = await exportNovel(format, novel.title, novel.author, forExport);
@@ -388,7 +389,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
       setStatus(
         added
           ? `${added} new chapter${added === 1 ? "" : "s"} found.`
-          : "No new chapters — you're up to date.",
+          : "No new chapters.",
       );
       await reload();
     } catch (e) {
@@ -520,7 +521,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                     {approx}
                     {formatWords(Math.round(total))} · {approx}
                     {formatMinutes(total / wpm)} reading · {approx}
-                    {formatMinutes(total / ttsWpm(rate))} listening ({(1 + rate / 100).toFixed(1)}x)
+                    {formatMinutes(listenMinutesForWords(total, novel.tts_voice ?? "", rate))} listening ({(1 + rate / 100).toFixed(1)}x)
                   </p>
                 );
               })()}
@@ -616,9 +617,10 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                 ref={dlButtonRef}
                 onClick={toggleDlMenu}
                 disabled={batchBusy || downloadedCount === chapters.length}
-                className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
+                className="flex items-center gap-1 rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
               >
-                {batchBusy ? "Downloading…" : "Download ▾"}
+                {batchBusy ? "Downloading…" : "Download"}
+                {!batchBusy && <ChevronDownIcon />}
               </button>
               {dlMenuPos && (
                 <>
@@ -715,9 +717,11 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
           <div className="flex items-center gap-2 px-3 py-2">
             <button
               onClick={() => setShowHiddenList((v) => !v)}
-              className="mr-auto text-left text-sm text-zinc-400 hover:text-zinc-200"
+              className="mr-auto flex items-center gap-1 text-left text-sm text-zinc-400 hover:text-zinc-200"
+              aria-expanded={showHiddenList}
             >
-              Hidden paragraphs ({hiddenList.length}) {showHiddenList ? "▴" : "▾"}
+              Hidden paragraphs ({hiddenList.length})
+              {showHiddenList ? <ChevronUpIcon /> : <ChevronDownIcon />}
             </button>
             {showHiddenList && (
               <button
@@ -783,17 +787,18 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
           />
           <button
             onClick={() => setAsc((a) => !a)}
-            className="shrink-0 whitespace-nowrap rounded px-2.5 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800"
-            title={asc ? "Ascending — oldest first" : "Descending — newest first"}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2.5 py-1.5 text-sm text-zinc-400 hover:bg-zinc-800"
+            title={asc ? "Oldest first" : "Newest first"}
           >
-            {asc ? "↑ Asc" : "↓ Desc"}
+            {asc ? <ChevronUpIcon /> : <ChevronDownIcon />}
+            {asc ? "Asc" : "Desc"}
           </button>
         </div>
         {audio.canDownload && (
           <p className="mb-2 text-xs text-orange-500/80">
-            TTS audio downloads use {audio.voiceShort} ·{" "}
-            {(1 + audio.rate / 100).toFixed(1)}x — tied to these settings; change
-            voice/speed in the reader.
+            Audio downloads use {audio.voiceShort} at{" "}
+            {(1 + audio.rate / 100).toFixed(1)}x. You can change this in the
+            reader.
           </p>
         )}
         <ul className="divide-y divide-zinc-800/60 rounded-lg border border-zinc-800">
@@ -854,7 +859,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                       : audioMatches(audioDl.get(c.id))
                         ? "TTS audio downloaded for offline"
                         : audioDl.get(c.id)
-                          ? "Audio downloaded at other settings — click to re-download"
+                          ? "Audio was saved with other settings. Click to download again."
                           : "Download TTS audio for offline"
                   }
                   className={`shrink-0 rounded p-2 disabled:opacity-50 ${

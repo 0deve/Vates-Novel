@@ -11,7 +11,7 @@ export function applyRules(text: string, rules: DictRule[]): string {
       try {
         out = out.replace(new RegExp(r.pattern, "gi"), r.replacement);
       } catch {
-        // Invalid user regex — skip the rule rather than break playback.
+        // Invalid user regex; skip the rule rather than break playback.
       }
     } else if (r.pattern) {
       out = out.split(r.pattern).join(r.replacement);

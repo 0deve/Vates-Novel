@@ -112,7 +112,7 @@ pub struct SourceRegistry {
 
 impl SourceRegistry {
     pub fn new() -> Self {
-        // Real sources in numeric order — source1 is the default in Browse —
+        // Real sources in numeric order (source1 is the default in Browse),
         // with the stub last.
         #[allow(unused_mut)]
         let mut sources: Vec<Arc<dyn NovelSource>> = Vec::new();
@@ -163,10 +163,30 @@ pub fn list_sources(registry: State<'_, SourceRegistry>) -> Vec<SourceInfo> {
 
 /// Record source failures with the request that caused them.
 fn logged<T>(source_id: &str, ctx: &str, r: Result<T, String>) -> Result<T, String> {
-    if let Err(e) = &r {
+    r.map_err(|e| {
         crate::applog::error(&format!("source:{source_id}"), &format!("{ctx}: {e}"));
+        explain(e)
+    })
+}
+
+/// Say so when the failure is the site's (HTTP 5xx), not the app's.
+fn explain(e: String) -> String {
+    let code = e.strip_prefix("HTTP ").and_then(|r| r.get(..3)).and_then(|c| c.parse::<u16>().ok());
+    match code {
+        Some(c @ 500..=599) => {
+            format!("The site is down right now (HTTP {c}). Try again later or use another source.")
+        }
+        _ => e,
     }
-    r
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn server_errors_are_explained() {
+        assert!(super::explain("HTTP 522 <unknown> for https://x".into()).starts_with("The site is down"));
+        assert_eq!(super::explain("HTTP 404 Not Found".into()), "HTTP 404 Not Found");
+    }
 }
 
 #[tauri::command]

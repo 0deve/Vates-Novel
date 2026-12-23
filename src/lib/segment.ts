@@ -1,5 +1,5 @@
 /**
- * Split raw chapter HTML into clean paragraph segments — the units used for
+ * Split raw chapter HTML into clean paragraph segments; the units used for
  * display, click-to-play, and TTS synthesis (implementation.md §3D).
  */
 export function segmentChapter(html: string): string[] {

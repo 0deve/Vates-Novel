@@ -33,15 +33,17 @@ interface PlayerOpts {
   onSegmentStart?: (pos: PlayerPosition) => void;
   /** Applied to text before synthesis (pronunciation dictionary). */
   transform?: (text: string) => string;
+  /** a paragraph played start to finish without a pause, gap before it included */
+  onSpoken?: (text: string, ms: number) => void;
 }
 
 // segments held in memory; enough for the prefetch and a replay or two, more
 // is tens of mb of base64 the webview can't spare.
 const CACHE_MAX = 12;
 
-// device engines sometimes fail a single paragraph (odd characters, a voice
-// hiccup); only a run of failures means the engine itself is gone.
-const DEVICE_MAX_FAILS = 4;
+// a voice can fail on a single paragraph (odd characters, a hiccup); only a
+// run of failures means the engine or service itself is gone.
+const MAX_FAILS = 4;
 
 export function usePlayer(opts: PlayerOpts) {
   const [pos, setPos] = useState<PlayerPosition | null>(null);
@@ -58,7 +60,9 @@ export function usePlayer(opts: PlayerOpts) {
   const tokenRef = useRef(0);
   const rafRef = useRef(0);
   const cacheRef = useRef(new Map<string, Promise<SynthesizeResult>>());
-  const deviceFailsRef = useRef({ count: 0, last: "" });
+  const failsRef = useRef({ count: 0, last: "" });
+  // when the current paragraph's time started; null once paused or skipped
+  const clockRef = useRef<number | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
@@ -73,7 +77,12 @@ export function usePlayer(opts: PlayerOpts) {
     if (!p) {
       p = synthesize(text, voice, rate, pitch);
       // Drop failed synths so retries re-request instead of replaying an error.
-      p.catch(() => cache.delete(key));
+      p.then(
+        (r) => {
+          if (!r.audio_base64) cache.delete(key);
+        },
+        () => cache.delete(key),
+      );
       if (cache.size >= CACHE_MAX) {
         const oldest = cache.keys().next().value;
         if (oldest !== undefined) cache.delete(oldest);
@@ -96,16 +105,42 @@ export function usePlayer(opts: PlayerOpts) {
     setActiveWord(-1);
   }
 
-  function stop() {
+  /** `forget` also drops the position, for when the reader jumps elsewhere */
+  function stop(forget = false) {
     tokenRef.current++;
-    deviceFailsRef.current = { count: 0, last: "" };
+    failsRef.current = { count: 0, last: "" };
     stopAudio();
     setPlaying(false);
     setPaused(false);
+    if (forget) setPos(null);
   }
 
-  async function playAt(chapter: number, segment: number): Promise<void> {
+  /** retry a failed paragraph once, then skip it. a run of failures stops
+   * playback, else it would race through the book. */
+  function recover(chapter: number, segment: number) {
+    const fails = failsRef.current;
+    const key = `${chapter}:${segment}`;
+    const retry = fails.last !== key;
+    failsRef.current = { count: fails.count + 1, last: key };
+    if (fails.count + 1 >= MAX_FAILS) stop();
+    else void playAt(chapter, retry ? segment : segment + 1);
+  }
+
+  /** the paragraph ended on its own: go on to the next */
+  function finished(chapter: number, segment: number, text: string) {
+    const now = performance.now();
+    if (clockRef.current !== null) optsRef.current.onSpoken?.(text, now - clockRef.current);
+    failsRef.current = { count: 0, last: "" };
+    void playAt(chapter, segment + 1, now);
+  }
+
+  async function playAt(
+    chapter: number,
+    segment: number,
+    since: number | null = null,
+  ): Promise<void> {
     const token = ++tokenRef.current;
+    clockRef.current = since;
     stopAudio();
     setPlaying(true);
     setPaused(false);
@@ -121,7 +156,7 @@ export function usePlayer(opts: PlayerOpts) {
       stop(); // past the last chapter (or it failed to load)
       return;
     }
-    if (segment >= segs.length) return playAt(chapter + 1, 0);
+    if (segment >= segs.length) return playAt(chapter + 1, 0, since);
     if (segment < 0) segment = 0;
 
     setPos({ chapter, segment });
@@ -133,9 +168,9 @@ export function usePlayer(opts: PlayerOpts) {
       void optsRef.current.getSegments(chapter + 1).catch(() => {});
 
     // Nothing to pronounce ("...", "* * *") → empty audio stalls the queue; skip.
-    if (!hasSpeakableText(segs[segment])) return playAt(chapter, segment + 1);
+    if (!hasSpeakableText(segs[segment])) return playAt(chapter, segment + 1, since);
 
-    // Device (Android system) voices speak natively — no audio element, and
+    // Device (Android system) voices speak natively; no audio element, and
     // word highlighting comes from the engine's range callbacks instead of
     // synthesized word boundaries.
     if (isDeviceVoice(optsRef.current.voice)) {
@@ -157,18 +192,11 @@ export function usePlayer(opts: PlayerOpts) {
         },
         onDone: () => {
           if (token !== tokenRef.current) return;
-          deviceFailsRef.current = { count: 0, last: "" };
-          void playAt(chapter, segment + 1);
+          finished(chapter, segment, segs[segment]);
         },
         onError: () => {
           if (token !== tokenRef.current) return;
-          // retry a paragraph once, then skip it
-          const fails = deviceFailsRef.current;
-          const key = `${chapter}:${segment}`;
-          const retry = fails.last !== key;
-          deviceFailsRef.current = { count: fails.count + 1, last: key };
-          if (fails.count + 1 >= DEVICE_MAX_FAILS) stop();
-          else void playAt(chapter, retry ? segment : segment + 1);
+          recover(chapter, segment);
         },
       });
       if (!handle) {
@@ -176,6 +204,7 @@ export function usePlayer(opts: PlayerOpts) {
         return;
       }
       deviceRef.current = handle;
+      clockRef.current ??= performance.now();
       return;
     }
 
@@ -188,8 +217,8 @@ export function usePlayer(opts: PlayerOpts) {
     }
     if (token !== tokenRef.current) return;
 
-    // Empty audio never fires `onended`; advance instead of stalling.
-    if (!res.audio_base64) return playAt(chapter, segment + 1);
+    // empty audio never fires `onended`, and the service sends it when rushed
+    if (!res.audio_base64) return recover(chapter, segment);
 
     setBoundaries(res.word_boundaries);
     const url = audioUrlFromBase64(res.audio_base64, res.mime);
@@ -210,10 +239,11 @@ export function usePlayer(opts: PlayerOpts) {
     };
     audio.onplay = () => (rafRef.current = requestAnimationFrame(tick));
     audio.onended = () => {
-      if (token === tokenRef.current) void playAt(chapter, segment + 1);
+      if (token === tokenRef.current) finished(chapter, segment, segs[segment]);
     };
     try {
       await audio.play();
+      if (token === tokenRef.current) clockRef.current ??= performance.now();
     } catch {
       if (token === tokenRef.current) stop();
       return;
@@ -231,7 +261,19 @@ export function usePlayer(opts: PlayerOpts) {
       void cachedSynth(nextText).catch(() => {});
   }
 
+  /** voice settings changed: restart the paragraph, or let resume do it */
+  function refresh() {
+    if (!playing || !pos) return;
+    if (!paused) {
+      void playAt(pos.chapter, pos.segment);
+      return;
+    }
+    tokenRef.current++;
+    stopAudio();
+  }
+
   function toggle() {
+    clockRef.current = null;
     // The device engine has no pause: pause stops speech but keeps the
     // position, resume re-speaks the current segment from its start.
     if (deviceRef.current) {
@@ -249,8 +291,12 @@ export function usePlayer(opts: PlayerOpts) {
       return;
     }
     if (audio.paused) {
-      void audio.play();
       setPaused(false);
+      // after a long pause the webview may have dropped the audio; start over
+      audio.play().catch((e) => {
+        if (audioRef.current === audio && (e as Error).name !== "AbortError" && pos)
+          void playAt(pos.chapter, pos.segment);
+      });
     } else {
       audio.pause();
       setPaused(true);
@@ -275,6 +321,7 @@ export function usePlayer(opts: PlayerOpts) {
     boundaries,
     playAt,
     stop,
+    refresh,
     toggle,
     next,
     prev,

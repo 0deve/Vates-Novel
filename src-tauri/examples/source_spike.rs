@@ -19,12 +19,12 @@ fn main() {
     let results = src.search(query).expect("search failed");
     println!("      {} results", results.len());
     let first = results.first().expect("no results");
-    println!("      first: {} — {}", first.title, first.novel_url);
+    println!("      first: {} ({})", first.title, first.novel_url);
 
     println!("[2/3] novel_details…");
     let details = src.novel_details(&first.novel_url).expect("details failed");
     println!(
-        "      {} by {} [{}] — {} chapters",
+        "      {} by {} [{}], {} chapters",
         details.title,
         details.author.as_deref().unwrap_or("?"),
         details.status.as_deref().unwrap_or("?"),

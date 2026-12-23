@@ -329,7 +329,7 @@ export async function clearAudioDownloads(): Promise<void> {
 }
 
 /**
- * Bump "last read" recency without touching the confirmed chapter/segment —
+ * Bump "last read" recency without touching the confirmed chapter/segment;
  * called once when a reader session opens, so simply reading (no TTS, no
  * finished chapter yet) still surfaces the novel in the sidebar's recents.
  */
@@ -413,7 +413,7 @@ export async function removeNovel(novelId: number): Promise<void> {
 }
 
 /** Remove a novel because another device deleted it, keeping that device's
- * tombstone clock — re-stamping it with "now" would let this device's copy
+ * tombstone clock; re-stamping it with "now" would let this device's copy
  * of the removal outrank a later re-add somewhere else. */
 export async function removeNovelForSync(
   novelId: number,
@@ -465,7 +465,7 @@ export async function fetchDeletions(): Promise<Deletion[]> {
 }
 
 /** Forget tombstones this old. A device offline for longer than this can still
- * resurrect a novel — the trade-off for not growing the sync doc forever. */
+ * resurrect a novel; the trade-off for not growing the sync doc forever. */
 export async function pruneDeletions(days = 180): Promise<void> {
   const db = await getDb();
   await db.execute(
@@ -524,7 +524,7 @@ export async function addToLibrary(details: NovelDetails): Promise<void> {
   schedulePush();
 }
 
-/** Batched chapter insert — thousands of rows would be far too slow one-by-one. */
+/** Batched chapter insert; thousands of rows would be far too slow one-by-one. */
 async function insertChapters(
   novelId: number,
   details: NovelDetails,
@@ -557,7 +557,7 @@ async function insertChapters(
 
 /**
  * Insert a locally-imported novel (epub/pdf/txt) with every chapter's content
- * already filled in — there's no live source to download the rest from.
+ * already filled in; there's no live source to download the rest from.
  */
 export interface ImportOrigin {
   sourceId: string;
@@ -1154,7 +1154,7 @@ export async function deleteRule(id: number): Promise<void> {
 
 /**
  * Merge newly-scraped chapter refs into an existing novel; returns # added.
- * Bumps new_chapters_count so the Library screen can badge it — cleared once
+ * Bumps new_chapters_count so the Library screen can badge it; cleared once
  * the novel is opened (see clearNewChaptersBadge).
  */
 export async function mergeChapters(
