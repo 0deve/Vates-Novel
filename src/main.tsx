@@ -3,8 +3,10 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
 import { installGlobalLogging } from "./lib/log";
+import { startTheme } from "./lib/theme";
 
 installGlobalLogging();
+startTheme();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

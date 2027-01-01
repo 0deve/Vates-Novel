@@ -178,7 +178,7 @@ export default function ChapterProgress({ containerRef, contentKey, lines, stack
         >
           {stacked
             ? items.map((t, i) => (
-                <div key={i} className={i === 0 || dragging ? "" : "text-zinc-600"}>
+                <div key={i} className={i === 0 || dragging ? "" : "text-zinc-500"}>
                   {t}
                 </div>
               ))

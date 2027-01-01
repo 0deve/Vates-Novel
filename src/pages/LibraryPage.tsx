@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { getNovelDetails, importLocalNovel, listSources } from "../lib/api";
@@ -11,16 +11,20 @@ import {
   fetchLibrary,
   mergeChapters,
   type Collection,
+  type RecentNovel,
 } from "../lib/db";
 import { subscribeLibraryUpdates } from "../lib/libraryEvents";
 import { loadShelfPrefs, saveShelfPrefs } from "../lib/shelf";
 import { loadImportSettings } from "../lib/settings";
 import ShelfView from "../components/shelf/ShelfView";
 import BookCustomizer from "../components/shelf/BookCustomizer";
-import { CloseIcon, EditIcon } from "../components/icons";
+import CollectionStacks from "../components/CollectionStacks";
+import NewCollection from "../components/NewCollection";
+import { readStatus, STATUS_LABELS, type ReadStatus } from "../lib/status";
+import { EditIcon, StarIcon } from "../components/icons";
 import type { LibraryNovel } from "../types";
 
-type SortBy = "recent" | "read" | "title" | "author" | "progress";
+type SortBy = "recent" | "read" | "title" | "author" | "progress" | "rating";
 
 const SORT_LABELS: Record<SortBy, string> = {
   recent: "Recently Added",
@@ -28,6 +32,7 @@ const SORT_LABELS: Record<SortBy, string> = {
   title: "Title (A-Z)",
   author: "Author (A-Z)",
   progress: "Completion",
+  rating: "Rating",
 };
 
 function completion(n: LibraryNovel): number {
@@ -38,22 +43,54 @@ function completion(n: LibraryNovel): number {
 const LOADING = "Loading…";
 const EMPTY = "Your library is empty. Add novels from Browse.";
 
+const SORT_KEY = "library-sort";
+const loadSort = (): SortBy => {
+  const s = localStorage.getItem(SORT_KEY) as SortBy;
+  return s in SORT_LABELS ? s : "recent";
+};
+
+// what was on screen, so coming back from a novel doesn't start over
+const last: {
+  search: string;
+  status: ReadStatus | "all";
+  collection: number | "all";
+  scroll: number;
+} = { search: "", status: "all", collection: "all", scroll: 0 };
+
 interface Props {
   onOpen: (novelId: number) => void;
+  recents: RecentNovel[];
+  onRead: (r: RecentNovel) => void;
 }
 
-export default function LibraryPage({ onOpen }: Props) {
+export default function LibraryPage({ onOpen, recents, onRead }: Props) {
   const [novels, setNovels] = useState<LibraryNovel[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collectionMap, setCollectionMap] = useState<Map<number, number[]>>(new Map());
-  const [activeCollection, setActiveCollection] = useState<number | "all">("all");
-  const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<SortBy>("recent");
+  const [activeCollection, setActiveCollection] = useState(last.collection);
+  const [statusFilter, setStatusFilter] = useState(last.status);
+  const [search, setSearch] = useState(last.search);
+  const [sortBy, setSortBy] = useState(loadSort);
   const [status, setStatus] = useState(LOADING);
   const [importing, setImporting] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [view, setView] = useState(() => loadShelfPrefs().view);
   const [coverFor, setCoverFor] = useState<LibraryNovel | null>(null);
+
+  Object.assign(last, { search, status: statusFilter, collection: activeCollection });
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const restoreTo = useRef<number | null>(last.scroll);
+  useLayoutEffect(() => {
+    const scroller = rootRef.current?.closest("main");
+    return () => {
+      if (scroller) last.scroll = scroller.scrollTop;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (restoreTo.current === null || novels.length === 0) return;
+    rootRef.current?.closest("main")?.scrollTo(0, restoreTo.current);
+    restoreTo.current = null;
+  }, [novels]);
 
   function changeView(v: "grid" | "shelf") {
     setView(v);
@@ -135,9 +172,7 @@ export default function LibraryPage({ onOpen }: Props) {
     await reload();
   }
 
-  async function newCollection() {
-    const name = window.prompt("New collection name:");
-    if (!name || !name.trim()) return;
+  async function newCollection(name: string) {
     await createCollection(name);
     await reload();
   }
@@ -150,12 +185,30 @@ export default function LibraryPage({ onOpen }: Props) {
     await reload();
   }
 
+  // most recent book that isn't finished or dropped
+  const current = recents
+    .map((r) => ({ r, n: novels.find((n) => n.id === r.id) }))
+    .find(({ n }) => n && readStatus(n) === "reading");
+
+  const picked = collections.find((c) => c.id === activeCollection);
+  const stacks = useMemo(
+    () => [
+      { id: "all" as const, name: "All books", novels },
+      ...collections.map((c) => ({
+        ...c,
+        novels: novels.filter((n) => collectionMap.get(n.id)?.includes(c.id)),
+      })),
+    ],
+    [novels, collections, collectionMap],
+  );
+
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = novels;
     if (activeCollection !== "all") {
       list = list.filter((n) => collectionMap.get(n.id)?.includes(activeCollection));
     }
+    if (statusFilter !== "all") list = list.filter((n) => readStatus(n) === statusFilter);
     if (q) {
       list = list.filter(
         (n) =>
@@ -174,6 +227,9 @@ export default function LibraryPage({ onOpen }: Props) {
       case "progress":
         sorted.sort((a, b) => completion(b) - completion(a));
         break;
+      case "rating":
+        sorted.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+        break;
       case "read":
         sorted.sort((a, b) => (b.last_read_at ?? "").localeCompare(a.last_read_at ?? ""));
         break;
@@ -182,10 +238,10 @@ export default function LibraryPage({ onOpen }: Props) {
         sorted.sort((a, b) => b.added_at.localeCompare(a.added_at));
     }
     return sorted;
-  }, [novels, activeCollection, collectionMap, search, sortBy]);
+  }, [novels, activeCollection, collectionMap, statusFilter, search, sortBy]);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div ref={rootRef} className="mx-auto max-w-5xl space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold">Library</h2>
         <div className="flex flex-wrap gap-2">
@@ -208,6 +264,37 @@ export default function LibraryPage({ onOpen }: Props) {
         </div>
       </div>
 
+      {/* wide screens have this in the sidebar */}
+      {current?.n && (
+        <button
+          onClick={() => onRead(current.r)}
+          className="flex w-full items-center gap-3 rounded-lg bg-zinc-900 p-3 text-left md:hidden"
+        >
+          {(current.n.shelf_cover || current.n.cover_url) && (
+            <img
+              src={current.n.shelf_cover || current.n.cover_url!}
+              alt=""
+              className="h-20 w-14 shrink-0 rounded object-cover"
+            />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-2 text-sm font-medium">{current.n.title}</span>
+            <span className="mt-0.5 block text-xs text-zinc-400">
+              Chapter {current.n.last_read_chapter} of {current.n.chapter_count}
+            </span>
+            <span className="mt-2 block h-1 overflow-hidden rounded-full bg-zinc-800">
+              <span
+                className="block h-full bg-orange-600"
+                style={{ width: `${Math.round(completion(current.n) * 100)}%` }}
+              />
+            </span>
+          </span>
+          <span className="shrink-0 rounded-full bg-orange-600 px-4 py-2.5 text-sm font-medium text-white">
+            Continue
+          </span>
+        </button>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <input
           value={search}
@@ -215,10 +302,27 @@ export default function LibraryPage({ onOpen }: Props) {
           placeholder="Search your library…"
           className="min-w-48 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm"
         />
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as ReadStatus | "all")}
+          aria-label="Filter by status"
+          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm"
+        >
+          <option value="all">Any status</option>
+          {Object.entries(STATUS_LABELS).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
         {view === "grid" && (
           <select
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortBy)}
+            aria-label="Sort by"
+            onChange={(e) => {
+              setSortBy(e.target.value as SortBy);
+              localStorage.setItem(SORT_KEY, e.target.value);
+            }}
             className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm"
           >
             {Object.entries(SORT_LABELS).map(([key, label]) => (
@@ -242,53 +346,46 @@ export default function LibraryPage({ onOpen }: Props) {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          onClick={() => setActiveCollection("all")}
-          className={`rounded-full px-3 py-1.5 text-xs ${
-            activeCollection === "all"
-              ? "bg-orange-600 text-white"
-              : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
-          }`}
-        >
-          All
-        </button>
-        {collections.map((c) => (
-          <span
-            key={c.id}
-            className={`flex items-center gap-1 rounded-full px-1 py-1 pl-3 text-xs ${
-              activeCollection === c.id
-                ? "bg-orange-600 text-white"
-                : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
-            }`}
-          >
-            <button className="py-1" onClick={() => setActiveCollection(c.id)}>
-              {c.name}
-            </button>
-            <button
-              onClick={() => removeCollection(c)}
-              className="rounded-full px-2 py-1 opacity-60 hover:opacity-100"
-              title={`Delete "${c.name}"`}
-              aria-label={`Delete "${c.name}"`}
-            >
-              <CloseIcon width={12} height={12} />
-            </button>
-          </span>
-        ))}
-        <button
-          onClick={newCollection}
-          className="rounded-full bg-zinc-800 px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-700"
-        >
-          + New Collection
-        </button>
-      </div>
+      {collections.length === 0 ? (
+        <NewCollection onCreate={newCollection} />
+      ) : (
+        <div className="space-y-2">
+          <CollectionStacks stacks={stacks} active={activeCollection} onPick={setActiveCollection} />
+          <div className="flex flex-wrap items-center gap-2">
+            <NewCollection onCreate={newCollection} />
+            {picked && (
+              <button
+                onClick={() => removeCollection(picked)}
+                className="rounded-full px-4 py-2 text-xs text-red-400 hover:bg-zinc-800"
+              >
+                Delete “{picked.name}”
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {status && <p className="text-sm text-zinc-500">{status}</p>}
+      {novels.length > 0 && visible.length === 0 && (
+        <p className="py-8 text-center text-sm text-zinc-500">
+          Nothing here.{" "}
+          <button
+            onClick={() => {
+              setSearch("");
+              setStatusFilter("all");
+              setActiveCollection("all");
+            }}
+            className="text-orange-400 underline underline-offset-2 hover:text-orange-300"
+          >
+            Show all books
+          </button>
+        </p>
+      )}
 
       {view === "shelf" && (
         <ShelfView
           novels={visible}
-          filtered={activeCollection !== "all" || search.trim() !== ""}
+          filtered={activeCollection !== "all" || statusFilter !== "all" || search.trim() !== ""}
           onOpen={onOpen}
           onChanged={() => void reload()}
         />
@@ -322,7 +419,7 @@ export default function LibraryPage({ onOpen }: Props) {
                   <span className="text-5xl font-bold text-zinc-600">{n.title.charAt(0)}</span>
                 )}
                 {n.new_chapters_count > 0 && (
-                  <span className="absolute right-1.5 top-1.5 rounded-full bg-orange-600 px-2 py-0.5 text-[10px] font-semibold text-white shadow">
+                  <span className="absolute right-1.5 top-1.5 rounded-full bg-orange-600 px-2 py-0.5 text-[11px] font-semibold text-white shadow">
                     +{n.new_chapters_count} new
                   </span>
                 )}
@@ -334,9 +431,18 @@ export default function LibraryPage({ onOpen }: Props) {
                 <div className="truncate text-xs text-zinc-500">
                   {n.author ?? "Unknown"} · {n.chapter_count} ch
                 </div>
+                <div className="mt-1 flex items-center justify-between text-xs text-zinc-400">
+                  {STATUS_LABELS[readStatus(n)]}
+                  {n.rating != null && (
+                    <span className="flex items-center gap-1 tabular-nums" aria-label={`Rated ${n.rating} of 5`}>
+                      <StarIcon width={12} height={12} className="text-orange-500" />
+                      {n.rating}
+                    </span>
+                  )}
+                </div>
                 {n.last_read_chapter != null && n.chapter_count > 0 && (
                   <div className="mt-1.5">
-                    <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-500">
                       <span>{Math.round(completion(n) * 100)}%</span>
                       <span className="tabular-nums">
                         {n.last_read_chapter}/{n.chapter_count}
@@ -354,7 +460,7 @@ export default function LibraryPage({ onOpen }: Props) {
             </button>
             <button
               onClick={() => setCoverFor(n)}
-              className="absolute left-1.5 top-1.5 rounded-full bg-black/60 p-1.5 text-zinc-200 opacity-100 transition-opacity hover:bg-black/80 hover:text-orange-400 sm:opacity-0 sm:group-hover:opacity-100"
+              className="absolute left-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white pointer-coarse:h-10 pointer-coarse:w-10 opacity-100 transition-opacity hover:bg-black/80 hover:text-orange-400 sm:opacity-0 sm:group-hover:opacity-100"
               title="Change cover"
               aria-label="Change cover"
             >

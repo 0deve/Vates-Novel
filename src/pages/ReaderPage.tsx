@@ -40,24 +40,45 @@ import {
   getAudioDownloadJob,
   startAudioDownload,
   subscribeAudioDownloads,
+  type AudioSettings,
 } from "../lib/audioDownloads";
+import { dialogueVoice } from "../lib/dialogue";
 import { applyRules } from "../lib/dictionary";
 import { findMatches, type FindMatch } from "../lib/find";
 import { activeWordRange, hasSpeakableText } from "../lib/highlight";
+import { nameAt } from "../lib/names";
 import { segmentChapter } from "../lib/segment";
+import {
+  AWAKE_MS,
+  clearSleepLog,
+  loadSleepLog,
+  saveSleepLog,
+  sleepMoments,
+  type SleepLog,
+  type SleepMoment,
+  type TrailPoint,
+} from "../lib/sleepLog";
 import { countWords, formatMinutes, formatWords } from "../lib/format";
-import { listenMinutes, paragraphMs, recordPace } from "../lib/pace";
+import { listenMinutes, paceKey, paragraphMs, recordPace } from "../lib/pace";
 import {
   FONT_FAMILIES,
   loadReaderSettings,
+  type ReaderSettings,
   saveReaderSettings,
-  TEXT_COLORS,
+  BACKGROUNDS,
+  backgroundVars,
+  swatches,
+  textColor,
   TEXT_WIDTHS,
 } from "../lib/settings";
 import ChapterProgress from "../components/ChapterProgress";
+import ListenView, { type SleepMode } from "../components/ListenView";
+import NameSheet from "../components/NameSheet";
+import SleepSheet from "../components/SleepSheet";
 import FindBar from "../components/FindBar";
 import {
   BookmarkIcon,
+  ChevronUpIcon,
   CheckIcon,
   CloseIcon,
   CollapseIcon,
@@ -70,6 +91,8 @@ import {
   SearchIcon,
   TuneIcon,
 } from "../components/icons";
+import { useAppTheme } from "../lib/theme";
+import { syncWidget } from "../lib/widget";
 import { usePlayer } from "../hooks/usePlayer";
 import {
   DEVICE_VOICE_PREFIX,
@@ -85,6 +108,7 @@ import {
   playbackCover,
   playbackStop,
   playbackUpdate,
+  screenColor,
 } from "../lib/nativeMedia";
 import type { ChapterMeta, NovelRow, VoiceInfo } from "../types";
 
@@ -101,10 +125,6 @@ interface Spot {
   segment: number;
 }
 
-type SleepMode = "off" | "15" | "30" | "60" | "chapter";
-
-/** Settings a chapter's offline audio was downloaded at (the cache is keyed by these). */
-type AudioDlSettings = { voice: string; rate: number; pitch: number };
 
 /** batch sizes for "download audio from here". */
 const AUDIO_BATCH_SIZES = [5, 10, 25, 50, 100];
@@ -118,6 +138,22 @@ const BOOKMARK_EXCERPT_CHARS = 100;
 
 // restart speech only once the voice sliders settle, not on every step
 const VOICE_CHANGE_DELAY_MS = 400;
+
+// paragraphs heard in a far chapter before it counts as reading, not a misclick
+const PREVIEW_PARAGRAPHS = 5;
+
+// the menu opens without the name if checking it takes longer
+const NAME_WAIT_MS = 400;
+
+/** Character position in an element's text at a point on screen. */
+function textOffsetAt(el: Element, x: number, y: number): number | null {
+  const caret = document.caretRangeFromPoint(x, y);
+  if (!caret || !el.contains(caret.startContainer)) return null;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.setEnd(caret.startContainer, caret.startOffset);
+  return range.toString().length;
+}
 
 /** The element may not have rendered yet right after a chapter loads. */
 function scrollToSegment(
@@ -175,6 +211,8 @@ interface Props {
   novelId: number;
   startChapterIdx: number | null; // source chapter idx (novels.last_read_chapter)
   startSegment: number | null;
+  /** Start the voice right away (home screen widget). */
+  play?: boolean;
   onBack: () => void;
 }
 
@@ -182,6 +220,7 @@ export default function ReaderPage({
   novelId,
   startChapterIdx,
   startSegment,
+  play = false,
   onBack,
 }: Props) {
   const [novel, setNovel] = useState<NovelRow | null>(null);
@@ -190,13 +229,16 @@ export default function ReaderPage({
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoice[]>([]);
   const [voice, setVoice] = useState("");
+  const [savedDialogue, setSavedDialogue] = useState("");
+  const dialogue = dialogueVoice(voice, savedDialogue);
+  const paceVoice = paceKey(voice, dialogue);
   const [rate, setRate] = useState(0);
   const [pitch, setPitch] = useState(0);
   const [error, setError] = useState("");
   const [sleep, setSleep] = useState<SleepMode>("off");
   // Phone-width popover holding the voice/speed/pitch/sleep controls that
   // live inline in the footer on wider screens.
-  const [ttsOpen, setTtsOpen] = useState(false);
+  const [panel, setPanel] = useState<"voice" | "look" | null>(null);
   // Slide-in chapter list for jumping around without leaving the reader.
   // Opening pushes an overlay marker onto the history (same convention as
   // the app drawer in App.tsx), so the phone's back button closes the panel
@@ -205,12 +247,21 @@ export default function ReaderPage({
   const chaptersOpenRef = useRef(false);
   // choosing the saved spot from the chapter list
   const [pickingSpot, setPickingSpot] = useState(false);
-  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  const [toast, setToast] = useState<{ text: string; undo?: () => void; action?: string } | null>(null);
   const [nextError, setNextError] = useState("");
   const [hudHidden, setHudHidden] = useState(() => loadReaderSettings().hudHidden);
   const [panelTab, setPanelTab] = useState<"chapters" | "bookmarks">("chapters");
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   // Find bar. Uses the same history-marker convention, so back closes it.
+  // Listening view, opened by Play when it is turned on in Settings.
+  const [listening, setListening] = useState(false);
+  const listeningRef = useRef(false);
+  const [nameSheet, setNameSheet] = useState<
+    ({ name: string; idx: number; title: string; before: string[] } & Spot) | null
+  >(null);
+  const [asleep, setAsleep] = useState<SleepLog | null>(null);
+  // text is on screen at the saved place
+  const [restored, setRestored] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const findOpenRef = useRef(false);
   const [findQuery, setFindQuery] = useState("");
@@ -221,7 +272,7 @@ export default function ReaderPage({
   const [findSearching, setFindSearching] = useState(false);
   // Offline audio (Edge voices): chapter id -> settings it was downloaded at.
   // the download runs in lib/audioDownloads.ts, so leaving doesn't cancel it.
-  const [audioDl, setAudioDl] = useState<Map<number, AudioDlSettings>>(
+  const [audioDl, setAudioDl] = useState<Map<number, AudioSettings>>(
     new Map(),
   );
   const [dlNote, setDlNote] = useState("");
@@ -240,6 +291,15 @@ export default function ReaderPage({
   const closeChapters = () => {
     if (chaptersOpenRef.current) window.history.back();
   };
+  const showListening = (on: boolean) => {
+    listeningRef.current = on;
+    setListening(on);
+  };
+  const openListening = () => {
+    if (listeningRef.current) return;
+    window.history.pushState({ overlay: "listen" }, "");
+    showListening(true);
+  };
 
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
@@ -247,6 +307,13 @@ export default function ReaderPage({
       const open = overlay === "chapters";
       chaptersOpenRef.current = open;
       setChaptersOpen(open);
+      showListening(overlay === "listen");
+      if (overlay !== "name") setNameSheet(null);
+      if (overlay !== "sleep")
+        setAsleep((log) => {
+          if (log) clearSleepLog(); // closed with back, don't ask again
+          return null;
+        });
       // The chapter panel can open on top of the find bar.
       const find = overlay === "find" || (open && findOpenRef.current);
       findOpenRef.current = find;
@@ -301,17 +368,22 @@ export default function ReaderPage({
   const confirmedOrdinalRef = useRef(0);
   const spotRef = useRef<Spot | null>(null); // what's saved in the library
   const startRef = useRef<Spot | null>(null); // where Play starts after opening or jumping
+  const previewedRef = useRef(0); // paragraphs heard outside the saved chapter
   const chapterCache = useRef(new Map<number, Promise<string[] | null>>());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const prependAnchorRef = useRef<{ top: number; height: number } | null>(null);
   const prependingRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [rs] = useState(loadReaderSettings);
+  const [rs, setRs] = useState(loadReaderSettings);
+  const appTheme = useAppTheme();
+  const background = rs.background === "app" ? appTheme : rs.background;
+  // new value whenever the text height changes
+  const progressKey = useMemo(() => ({}), [loaded, rs.fontSize, rs.lineHeight]);
   const [hidden, setHidden] = useState<HiddenParagraph[]>([]);
   const hiddenRef = useRef<Set<string>>(new Set());
   const [paraMenu, setParaMenu] = useState<
-    ({ x: number; y: number; idx: number; text: string } & Spot) | null
+    ({ x: number; y: number; idx: number; text: string; name: string | null } & Spot) | null
   >(null);
   const [undoHide, setUndoHide] = useState<number | null>(null);
   const hiddenSet = useMemo(
@@ -378,6 +450,7 @@ export default function ReaderPage({
 
   const player = usePlayer({
     voice,
+    dialogue,
     rate,
     pitch,
     // Hidden paragraphs become blank, which the player skips; indices stay stable.
@@ -390,15 +463,19 @@ export default function ReaderPage({
           ),
       ),
     transform: (text) => applyRules(text, rulesRef.current),
-    onSpoken: (text, ms) => recordPace(voice, text, rate, ms),
+    onSpoken: (text, ms) => recordPace(paceVoice, text, rate, ms),
     onSegmentStart: ({ chapter, segment }) => {
+      const m = metaRef.current[chapter];
+      if (m) trailRef.current.push({ at: Date.now(), idx: m.idx, segment });
       // Only persist position for the confirmed current chapter, or the
       // chapter immediately after it (a natural continuation). Playing a
-      // segment in some other, jumped-to chapter is just a preview; it
-      // doesn't touch the saved reading position until the reader actually
-      // scrolls through to that chapter's end (handled below).
+      // segment in some other, jumped-to chapter is just a preview at first;
+      // a later chapter is saved once enough of it was heard, or its end was
+      // scrolled to (handled below).
       const confirmed = confirmedOrdinalRef.current;
-      if (chapter === confirmed || chapter === confirmed + 1) saveSpot(chapter, segment);
+      const near = chapter === confirmed || chapter === confirmed + 1;
+      if (near || (chapter > confirmed && ++previewedRef.current > PREVIEW_PARAGRAPHS))
+        saveSpot(chapter, segment);
       // "End of chapter" sleep timer: stop when playback crosses into a
       // chapter other than the one armed.
       if (
@@ -406,11 +483,13 @@ export default function ReaderPage({
         sleepChapterRef.current !== null &&
         chapter !== sleepChapterRef.current
       ) {
+        noteSleep();
         setSleepMode("off");
         playerRef.current.stop();
       }
     },
   });
+  const speaking = player.playing && !player.paused;
   const playerRef = useRef(player);
   playerRef.current = player;
 
@@ -421,6 +500,7 @@ export default function ReaderPage({
     if (!m) return;
     const from = spotRef.current;
     confirmedOrdinalRef.current = chapter;
+    previewedRef.current = 0;
     spotRef.current = { chapter, segment };
     void savePosition(novelId, m.idx, segment);
     const jumped = from && (chapter < from.chapter || chapter > from.chapter + 1);
@@ -459,11 +539,26 @@ export default function ReaderPage({
     else if (top) void p.playAt(top.ordinal, top.segment);
   }
 
+  function changeLook(patch: Partial<ReaderSettings>) {
+    const container = containerRef.current;
+    const at = visibleSegment();
+    const el = at && container?.querySelector(`[data-seg="${at.ordinal}-${at.segment}"]`);
+    const topEdge = container?.getBoundingClientRect().top ?? 0;
+    const before = el?.getBoundingClientRect();
+    flushSync(() => setRs((s) => ({ ...s, ...patch })));
+    saveReaderSettings({ ...loadReaderSettings(), ...patch });
+    if (!container || !el || !before) return;
+    // the text reflows; keep the line at the top edge where it was
+    const part = Math.max(0, (topEdge - before.top) / before.height);
+    const after = el.getBoundingClientRect();
+    container.scrollTop += after.top + part * after.height - (before.top + part * before.height);
+  }
+
   function setHud(hide: boolean) {
     const container = containerRef.current;
     const before = container?.getBoundingClientRect().top ?? 0;
     flushSync(() => {
-      setTtsOpen(false);
+      setPanel(null);
       setHudHidden(hide);
     });
     // the bars resize the page; keep the text where it was
@@ -477,7 +572,74 @@ export default function ReaderPage({
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // what was read aloud since Play, for "Where did you fall asleep?"
+  const trailRef = useRef<TrailPoint[]>([]);
+  const lastTouchRef = useRef(Date.now());
+  const stoppedAtRef = useRef(0);
+  useEffect(() => {
+    if (!player.playing) trailRef.current = [];
+  }, [player.playing]);
+
+  /** The sleep timer is about to stop the voice. */
+  function noteSleep() {
+    const p = playerRef.current;
+    if (!loadReaderSettings().askAsleep || !p.playing || p.paused) return;
+    const stoppedAt = Date.now();
+    const moments = sleepMoments(trailRef.current, lastTouchRef.current, stoppedAt);
+    if (!moments) return;
+    stoppedAtRef.current = stoppedAt;
+    saveSleepLog({ novelId, stoppedAt, moments });
+    window.setTimeout(offerSleepLog, AWAKE_MS + 1000);
+  }
+
+  /** Ask where you fell asleep, unless you were still around when the voice stopped. */
+  function offerSleepLog(): boolean {
+    const log = loadSleepLog(novelId);
+    if (!log || document.hidden || window.history.state?.overlay === "sleep") return false;
+    if (Date.now() - log.stoppedAt < AWAKE_MS) {
+      clearSleepLog();
+      return false;
+    }
+    window.history.pushState({ overlay: "sleep" }, "");
+    setAsleep(log);
+    return true;
+  }
+
+  useEffect(() => {
+    const touched = () => {
+      lastTouchRef.current = Date.now();
+      if (Date.now() - stoppedAtRef.current < AWAKE_MS) clearSleepLog();
+    };
+    const onShow = () => {
+      if (!document.hidden) offerSleepLog();
+    };
+    const offMedia = onMediaAction(touched);
+    const offKeys = listen("media-control", touched);
+    window.addEventListener("pointerdown", touched, true);
+    window.addEventListener("keydown", touched, true);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      offMedia();
+      void offKeys.then((off) => off());
+      window.removeEventListener("pointerdown", touched, true);
+      window.removeEventListener("keydown", touched, true);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novelId]);
+
+  function goOnFrom(m: SleepMoment) {
+    const chapter = metaRef.current.findIndex((c) => c.idx === m.idx);
+    clearSleepLog();
+    // the listening view can be open underneath
+    window.history.go(listeningRef.current ? -2 : -1);
+    if (chapter < 0) return;
+    void jumpToChapter(chapter, () => m.segment);
+    saveSpot(chapter, m.segment, true);
+  }
+
   function setSleepMode(mode: SleepMode) {
+    lastTouchRef.current = Date.now();
     window.clearTimeout(sleepTimerRef.current);
     sleepChapterRef.current = null;
     sleepRef.current = mode;
@@ -485,6 +647,7 @@ export default function ReaderPage({
     if (mode === "15" || mode === "30" || mode === "60") {
       sleepTimerRef.current = window.setTimeout(
         () => {
+          noteSleep();
           sleepRef.current = "off";
           setSleep("off");
           playerRef.current.stop();
@@ -500,6 +663,11 @@ export default function ReaderPage({
   // Clear any pending sleep timer on unmount.
   useEffect(() => () => window.clearTimeout(sleepTimerRef.current), []);
 
+  function releasePrepend() {
+    prependingRef.current = false;
+    setLoaded((prev) => [...prev]); // re-arms the top sentinel
+  }
+
   /** Replace the loaded window of chapters with the picked one. Jumping is
    * a preview; the saved reading position only moves once the reader
    * actually reads through (the usual commit rules). */
@@ -511,6 +679,7 @@ export default function ReaderPage({
     closeChapters();
     playerRef.current.stop(true);
     startRef.current = { chapter: ordinal, segment: 0 };
+    previewedRef.current = 0;
     const before = { loaded, top: containerRef.current?.scrollTop ?? 0 };
     setNextError("");
     chapterCache.current.clear();
@@ -518,10 +687,6 @@ export default function ReaderPage({
     // A previous-chapter load landing mid-jump would restore a stale scroll
     // position over the target, so hold it off until the scroll is done.
     prependingRef.current = segmentOf !== undefined;
-    const releasePrepend = () => {
-      prependingRef.current = false;
-      setLoaded((prev) => [...prev]); // re-arms the top sentinel
-    };
     let segments: string[] | null;
     try {
       segments = await ensureChapter(ordinal);
@@ -573,6 +738,56 @@ export default function ReaderPage({
   useEffect(() => {
     refreshBookmarks();
   }, [refreshBookmarks]);
+
+  async function openParaMenu(e: React.MouseEvent, ch: LoadedChapter, segment: number) {
+    e.preventDefault();
+    const text = ch.segments[segment];
+    const { clientX: x, clientY: y } = e;
+    const offset = textOffsetAt(e.currentTarget, x, y);
+    const name =
+      offset === null
+        ? null
+        : await Promise.race([
+            nameAt(novelId, ch.idx, text, offset).catch(() => null),
+            new Promise<null>((done) => window.setTimeout(() => done(null), NAME_WAIT_MS)),
+          ]);
+    setParaMenu({ x, y, idx: ch.idx, chapter: ch.ordinal, segment, text, name });
+  }
+
+  function openName() {
+    const m = paraMenu;
+    setParaMenu(null);
+    const ch = m && loaded.find((c) => c.ordinal === m.chapter);
+    if (!m?.name || !ch) return;
+    window.getSelection()?.removeAllRanges(); // left by the long press
+    window.history.pushState({ overlay: "name" }, "");
+    setNameSheet({
+      name: m.name,
+      idx: m.idx,
+      title: ch.title,
+      before: ch.segments.slice(0, m.segment),
+      chapter: m.chapter,
+      segment: m.segment,
+    });
+  }
+
+  /** Look at an earlier place; the saved spot stays, and the toast leads back. */
+  function visit(idx: number, segment: number | null, name: string) {
+    const from = nameSheet;
+    const chapter = metaRef.current.findIndex((c) => c.idx === idx);
+    window.history.back();
+    if (!from || chapter < 0) return;
+    void jumpToChapter(
+      chapter,
+      (segments) => segment ?? Math.max(0, segments.findIndex((t) => t.includes(name))),
+    ).then(() =>
+      setToast({
+        text: `Looking at ${metaRef.current[chapter].title}`,
+        action: "Go back",
+        undo: () => void jumpToChapter(from.chapter, () => from.segment),
+      }),
+    );
+  }
 
   async function hide(scope: "here" | "book") {
     const m = paraMenu;
@@ -631,7 +846,7 @@ export default function ReaderPage({
         : player.playing && player.pos?.chapter === ordinal
           ? sum(speech.slice(player.pos.segment))
           : sum(speech) * (1 - percent / 100);
-    return listenMinutes(ms, voice, rate);
+    return listenMinutes(ms, paceVoice, rate);
   };
 
   const chapterInfoLines = (ordinal: number, percent: number): string[] => {
@@ -775,7 +990,7 @@ export default function ReaderPage({
           new Map(
             rows.map((r) => [
               r.chapter_id,
-              { voice: r.voice, rate: r.rate, pitch: r.pitch },
+              { voice: r.voice, dialogue: r.dialogue_voice, rate: r.rate, pitch: r.pitch },
             ]),
           ),
         ),
@@ -791,8 +1006,8 @@ export default function ReaderPage({
 
   // Only Edge voices download; device voices already speak offline.
   const canDownloadAudio = !!voice && !isDeviceVoice(voice);
-  const audioMatchesCurrent = (s: AudioDlSettings | undefined): boolean =>
-    !!s && s.voice === voice && s.rate === rate && s.pitch === pitch;
+  const audioMatchesCurrent = (s: AudioSettings | undefined): boolean =>
+    !!s && s.voice === voice && s.dialogue === dialogue && s.rate === rate && s.pitch === pitch;
   const audioBusy = audioJob?.state === "running";
 
   /** `count` is how many still-missing chapters from the current position to
@@ -809,7 +1024,7 @@ export default function ReaderPage({
     void startAudioDownload(
       n,
       list,
-      { voice, rate, pitch },
+      { voice, dialogue, rate, pitch },
       rulesRef.current,
     ).then((ok) => {
       if (!ok) setDlNote("Another audio download is already running.");
@@ -824,11 +1039,19 @@ export default function ReaderPage({
     void startAudioDownload(
       n,
       [m],
-      { voice, rate, pitch },
+      { voice, dialogue, rate, pitch },
       rulesRef.current,
     ).then((ok) => {
       if (!ok) setDlNote("Another audio download is already running.");
     });
+  }
+
+  function changeDialogue(v: string) {
+    setSavedDialogue(v);
+    if (v && [...audioDl.values()].some((s) => s.voice === voice && !s.dialogue))
+      setToast({
+        text: "Audio you already downloaded still plays offline, in one voice. Download it again to have both.",
+      });
   }
 
   // When the chapter panel opens, scroll its list to the current chapter.
@@ -925,6 +1148,19 @@ export default function ReaderPage({
     return () => document.removeEventListener("visibilitychange", onShow);
   }, []);
 
+  useEffect(() => {
+    if (!listening) screenColor(BACKGROUNDS[background].page);
+  }, [background, listening]);
+
+  // The home screen widget, now and when you leave or come back.
+  useEffect(() => {
+    if (!novel) return;
+    const sync = () => void syncWidget(novelId).catch(() => {});
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [novel, novelId, player.pos?.chapter, speaking]);
+
   // Remove the playback notification when the reader closes.
   useEffect(() => () => playbackStop(), []);
 
@@ -984,6 +1220,7 @@ export default function ReaderPage({
         const savedDevice = isDeviceVoice(savedName) && hasDeviceTts();
         if (savedName && (savedDevice || !isDeviceVoice(savedName)))
           setVoice(savedName);
+        setSavedDialogue(n.tts_dialogue_voice ?? "");
         setRate(n.tts_rate ?? 0);
         setPitch(n.tts_pitch ?? 0);
 
@@ -991,6 +1228,10 @@ export default function ReaderPage({
           if (cancelled) return;
           const en = allVoices.filter((v) => v.locale.startsWith("en-"));
           setVoices(en);
+          // the service dropped the voice: one voice reads everything again
+          const spoken = n.tts_dialogue_voice ?? "";
+          if (en.length && spoken && !isDeviceVoice(spoken) && !en.some((v) => v.name === spoken))
+            setSavedDialogue("");
           if (savedDevice || en.some((v) => v.name === savedName)) return;
           // offline with a saved Edge voice: keep it, its downloaded audio
           // may still play.
@@ -1009,16 +1250,21 @@ export default function ReaderPage({
         const saved = chapters.findIndex((c) => c.idx === n.last_read_chapter);
         spotRef.current =
           saved < 0 ? null : { chapter: saved, segment: n.last_read_segment ?? 0 };
+        // same hold as in jumpToChapter, or the chapter above lands mid-restore
+        prependingRef.current = true;
         await ensureChapter(ordinal);
 
         // Restore exact position: scroll the saved segment into view.
         const seg = startSegment ?? n.last_read_segment ?? 0;
         startRef.current = { chapter: ordinal, segment: seg };
-        requestAnimationFrame(() => {
-          document
-            .querySelector(`[data-seg="${ordinal}-${seg}"]`)
-            ?.scrollIntoView({ block: "center" });
-        });
+        await scrollToSegment(ordinal, seg);
+        releasePrepend();
+        if (cancelled) return;
+        // only if the place is still where the timer left it
+        const stop = loadSleepLog(novelId)?.moments.slice(-1)[0];
+        const ahead = stop && saved - chapters.findIndex((c) => c.idx === stop.idx);
+        const asked = ordinal === saved && (ahead === 0 || ahead === 1) && offerSleepLog();
+        if (!asked) setRestored(true);
       } catch (e) {
         if (!cancelled) setError(String(e));
       }
@@ -1027,6 +1273,16 @@ export default function ReaderPage({
       cancelled = true;
     };
   }, [novelId, startChapterIdx, startSegment, ensureChapter]);
+
+  // opened from the widget's Play button
+  const playedRef = useRef(false);
+  useEffect(() => {
+    if (!play || !restored || !voice || playedRef.current) return;
+    playedRef.current = true;
+    togglePlay();
+    if (rs.listenScreen) openListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [play, restored, voice]);
 
   // Scroll UP: top sentinel loads the previous chapter; scroll position is
   // anchored (see useLayoutEffect below) so the view doesn't jump.
@@ -1203,20 +1459,27 @@ export default function ReaderPage({
 
   // Auto-scroll: keep the active segment centered while playing.
   useEffect(() => {
-    if (!player.pos || !player.playing) return;
-    document
-      .querySelector(`[data-seg="${player.pos.chapter}-${player.pos.segment}"]`)
-      ?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const pos = player.pos;
+    if (!pos || !player.playing) return;
+    const follow = (behavior: ScrollBehavior) =>
+      document
+        .querySelector(`[data-seg="${pos.chapter}-${pos.segment}"]`)
+        ?.scrollIntoView({ block: "center", behavior });
+    follow(document.hidden ? "auto" : "smooth");
+    // a locked phone draws no frames, so the smooth scroll may never run
+    window.setTimeout(() => {
+      if (playerRef.current.pos === pos && !isOnScreen(pos)) follow("auto");
+    }, 700);
   }, [player.pos, player.playing]);
 
   // Persist per-novel TTS settings; restart current segment on change.
   useEffect(() => {
     if (!voice || !novel) return;
-    void saveTtsSettings(novelId, voice, rate, pitch);
+    void saveTtsSettings(novelId, voice, savedDialogue, rate, pitch);
     const t = window.setTimeout(() => playerRef.current.refresh(), VOICE_CHANGE_DELAY_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice, rate, pitch]);
+  }, [voice, savedDialogue, rate, pitch]);
 
   // Keyboard shortcuts (implementation.md §6).
   useEffect(() => {
@@ -1237,6 +1500,10 @@ export default function ReaderPage({
       else if (e.key === "ArrowRight") p.next();
       else if (e.key === "ArrowLeft") p.prev();
       else if (e.key === "Escape") {
+        if (listeningRef.current || ["name", "sleep"].includes(window.history.state?.overlay)) {
+          window.history.back();
+          return;
+        }
         if (findOpenRef.current) {
           closeFind();
           return;
@@ -1257,7 +1524,7 @@ export default function ReaderPage({
   if (error)
     return (
       <div className="p-8 text-red-400">
-        <button onClick={onBack} className="mb-4 text-zinc-400 hover:text-white">
+        <button onClick={onBack} className="mb-4 text-zinc-400 hover:text-zinc-100">
           Back
         </button>
         <p>{error}</p>
@@ -1265,13 +1532,18 @@ export default function ReaderPage({
     );
 
   const active = player.pos;
-  const speaking = player.playing && !player.paused;
+  const activeSpeech = (active && speechByOrdinal.get(active.chapter)) || [];
+  const spokenSegments = (
+    loaded.find((c) => c.ordinal === active?.chapter)?.segments ?? []
+  ).map((t, i) => (activeSpeech[i] ? t : ""));
+  const spokenMinutes = (from: number, to?: number) =>
+    listenMinutes(activeSpeech.slice(from, to).reduce((n, ms) => n + ms, 0), paceVoice, rate);
   const showBookmarks = rs.bookmarksEnabled && panelTab === "bookmarks";
 
-  // Shared by the desktop inline select and the phone popover select.
-  const voiceOptions = (
+  // Shared by the desktop inline selects and the phone popover selects.
+  const voiceOptions = (only?: "edge" | "device") => (
     <>
-      {voices.length > 0 && (
+      {voices.length > 0 && only !== "device" && (
         <optgroup label="Edge voices (online)">
           {voices.map((v) => (
             <option key={v.short_name} value={v.name}>
@@ -1280,7 +1552,7 @@ export default function ReaderPage({
           ))}
         </optgroup>
       )}
-      {deviceVoices.length > 0 && (
+      {deviceVoices.length > 0 && only !== "edge" && (
         <optgroup label="Device voices (offline)">
           {deviceVoices.map((d) => (
             <option key={d.name} value={DEVICE_VOICE_PREFIX + d.name}>
@@ -1295,6 +1567,7 @@ export default function ReaderPage({
   return (
     <div
       className="flex h-screen flex-col"
+      style={backgroundVars(background)}
       onTouchStart={onTouchStart}
       onTouchEnd={onRootTouchEnd}
     >
@@ -1312,7 +1585,7 @@ export default function ReaderPage({
             player.stop();
             onBack();
           }}
-          className="rounded px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          className="rounded px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
         >
           Back
         </button>
@@ -1351,7 +1624,7 @@ export default function ReaderPage({
         </button>
         <button
           onClick={openChapters}
-          className="shrink-0 rounded px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-white"
+          className="shrink-0 rounded px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
         >
           Chapters
         </button>
@@ -1469,8 +1742,8 @@ export default function ReaderPage({
             {/* Offline audio download (Edge voices only). */}
             {canDownloadAudio ? (
               <div className="border-b border-zinc-800 bg-zinc-950/40">
-                <p className="px-4 pt-2 text-[11px] leading-snug text-orange-500/80">
-                  Audio is saved with the current voice, speed and pitch.
+                <p className="px-4 pt-2 text-[11px] leading-snug text-orange-500">
+                  Audio is saved with the current {dialogue ? "voices" : "voice"}, speed and pitch.
                   Changing any of them means downloading again.
                 </p>
                 {audioBusy ? (
@@ -1482,7 +1755,7 @@ export default function ReaderPage({
                     </span>
                     <button
                       onClick={cancelAudioDownload}
-                      className="ml-auto shrink-0 rounded px-2 py-1 text-zinc-400 hover:text-white"
+                      className="ml-auto shrink-0 rounded px-2 py-1 text-zinc-400 hover:text-zinc-100"
                     >
                       Cancel
                     </button>
@@ -1516,7 +1789,7 @@ export default function ReaderPage({
                   (!audioBusy &&
                     audioJob?.novelId === novelId &&
                     audioJob.message)) && (
-                  <p className="px-4 pb-2 text-[11px] text-orange-500/80">
+                  <p className="px-4 pb-2 text-[11px] text-orange-500">
                     {dlNote || audioJob?.message}
                   </p>
                 )}
@@ -1611,7 +1884,7 @@ export default function ReaderPage({
         {rs.progressEnabled && !hudHidden && (
           <ChapterProgress
             containerRef={containerRef}
-            contentKey={loaded}
+            contentKey={progressKey}
             lines={chapterInfoLines}
             stacked={rs.chapterInfoStacked}
           />
@@ -1624,7 +1897,7 @@ export default function ReaderPage({
         >
           <div ref={topSentinelRef} className="h-1" />
           {loaded.length > 0 && loaded[0].ordinal > 0 && (
-            <p className="pb-6 text-center text-xs text-zinc-600">
+            <p className="pb-6 text-center text-xs text-zinc-500">
               Scroll up to load the previous chapter
             </p>
           )}
@@ -1661,7 +1934,7 @@ export default function ReaderPage({
                     <p
                       key={si}
                       data-seg={`${ch.ordinal}-${si}`}
-                      className="mb-4 rounded border [overflow-wrap:anywhere] border-dashed border-zinc-800 px-2 py-1 text-zinc-600 line-through decoration-zinc-700"
+                      className="mb-4 rounded border [overflow-wrap:anywhere] border-dashed border-zinc-800 px-2 py-1 text-zinc-500 line-through decoration-zinc-700"
                       style={{ fontSize: rs.fontSize * 0.85, lineHeight: rs.lineHeight }}
                     >
                       {text}
@@ -1681,10 +1954,7 @@ export default function ReaderPage({
                     key={si}
                     data-seg={`${ch.ordinal}-${si}`}
                     onClick={() => void player.playAt(ch.ordinal, si)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setParaMenu({ x: e.clientX, y: e.clientY, idx: ch.idx, chapter: ch.ordinal, segment: si, text });
-                    }}
+                    onContextMenu={(e) => void openParaMenu(e, ch, si)}
                     className={`mb-4 cursor-pointer rounded px-2 py-1 transition-colors [overflow-wrap:anywhere] ${
                       isActive ? "bg-zinc-900" : "hover:bg-zinc-900/50"
                     } ${bookmarked ? "shadow-[inset_2px_0_0_#f97316]" : ""}`}
@@ -1692,7 +1962,7 @@ export default function ReaderPage({
                       fontSize: rs.fontSize,
                       lineHeight: rs.lineHeight,
                       fontFamily: FONT_FAMILIES[rs.font]?.css,
-                      color: TEXT_COLORS[rs.color]?.css,
+                      color: textColor(rs.color, background),
                     }}
                   >
                     {found ? (
@@ -1734,7 +2004,7 @@ export default function ReaderPage({
           )}
           {loaded.length > 0 &&
             loaded[loaded.length - 1].ordinal + 1 >= meta.length && (
-              <p className="py-8 text-center text-sm text-zinc-600">
+              <p className="py-8 text-center text-sm text-zinc-500">
                 End of available chapters
               </p>
             )}
@@ -1766,10 +2036,16 @@ export default function ReaderPage({
             className="fixed z-50 w-64 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900 text-sm shadow-xl"
             style={{
               left: Math.max(8, Math.min(paraMenu.x, window.innerWidth - 264)),
-              top: Math.max(8, Math.min(paraMenu.y, window.innerHeight - 200)),
+              top: Math.max(8, Math.min(paraMenu.y, window.innerHeight - (paraMenu.name ? 260 : 200))),
             }}
           >
             <p className="truncate px-3 pt-2 text-xs text-zinc-500">{paraMenu.text}</p>
+            {paraMenu.name && (
+              <button onClick={openName} className="block w-full px-3 py-2 text-left hover:bg-zinc-800">
+                <span className="block truncate">Where was {paraMenu.name} before?</span>
+                <span className="block text-xs text-zinc-500">First and last time in this book</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 saveSpot(paraMenu.chapter, paraMenu.segment, true);
@@ -1804,7 +2080,7 @@ export default function ReaderPage({
               }}
               className="shrink-0 py-1 font-medium text-orange-400 hover:text-orange-300"
             >
-              Undo
+              {toast.action ?? "Undo"}
             </button>
           )}
           <button
@@ -1826,18 +2102,125 @@ export default function ReaderPage({
       )}
       </div>
 
+      {listening && novel && active && (
+        <ListenView
+          novel={novel}
+          title={meta[active.chapter]?.title ?? ""}
+          segments={spokenSegments}
+          segment={active.segment}
+          boundaries={player.boundaries}
+          activeWord={player.activeWord}
+          speaking={speaking}
+          minutesDone={spokenMinutes(0, active.segment)}
+          minutesLeft={spokenMinutes(active.segment)}
+          rate={rate}
+          onRate={setRate}
+          sleep={sleep}
+          onSleep={setSleepMode}
+          onToggle={() =>
+            player.playing ? player.toggle() : void player.playAt(active.chapter, active.segment)
+          }
+          onPrev={player.prev}
+          onNext={player.next}
+          onChapters={() => {
+            // the list takes this view's place, since picking a chapter stops the voice
+            window.history.replaceState({ overlay: "chapters" }, "");
+            showListening(false);
+            setPickingSpot(false);
+            chaptersOpenRef.current = true;
+            setChaptersOpen(true);
+          }}
+          onClose={() => window.history.back()}
+        />
+      )}
+
+      {nameSheet && (
+        <NameSheet
+          {...nameSheet}
+          novelId={novelId}
+          distance={(idx) => nameSheet.chapter - meta.findIndex((c) => c.idx === idx)}
+          onJump={visit}
+          onClose={() => window.history.back()}
+        />
+      )}
+      {asleep && (
+        <SleepSheet
+          log={asleep}
+          onPick={goOnFrom}
+          onClose={() => window.history.back()}
+        />
+      )}
+
       {/* Player bar. Voice/speed/pitch/sleep sit inline on wide screens and
           fold into a popover panel above the bar on phone widths. */}
       <footer className={`${hudHidden ? "hidden" : ""} relative z-20 border-t border-zinc-800 bg-zinc-900`}>
-        {ttsOpen && (
-          <div className="absolute inset-x-0 bottom-full space-y-3 border-t border-zinc-800 bg-zinc-900 p-4 shadow-[0_-8px_24px_rgba(0,0,0,0.5)] md:hidden">
+        {panel === "look" && (
+          <div className="absolute inset-x-0 bottom-full space-y-4 border-t border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-400 shadow-[0_-8px_24px_rgba(0,0,0,0.3)] md:left-auto md:right-4 md:mb-2 md:w-96 md:rounded-lg md:border">
+            <label className="flex items-center gap-3">
+              <span className="w-24 shrink-0">Text size</span>
+              <input
+                type="range"
+                min={14}
+                max={28}
+                step={1}
+                value={rs.fontSize}
+                onChange={(e) => changeLook({ fontSize: Number(e.target.value) })}
+                className="min-w-0 flex-1"
+              />
+              <span className="w-10 shrink-0 text-right tabular-nums">{rs.fontSize}px</span>
+            </label>
+            <label className="flex items-center gap-3">
+              <span className="w-24 shrink-0">Line spacing</span>
+              <input
+                type="range"
+                min={1.3}
+                max={2.4}
+                step={0.1}
+                value={rs.lineHeight}
+                onChange={(e) => changeLook({ lineHeight: Number(e.target.value) })}
+                className="min-w-0 flex-1"
+              />
+              <span className="w-10 shrink-0 text-right tabular-nums">{rs.lineHeight.toFixed(1)}</span>
+            </label>
+            <div role="group" aria-label="Background" className="grid grid-cols-3 gap-2">
+              {swatches.readerBackground(rs.color, appTheme).map((o) => (
+                <button
+                  key={o.key}
+                  onClick={() => changeLook({ background: o.key })}
+                  aria-pressed={o.key === rs.background}
+                  className={`h-11 rounded-md border text-xs ${
+                    o.key === rs.background
+                      ? "border-orange-500 ring-1 ring-orange-500"
+                      : "border-zinc-700 hover:border-zinc-500"
+                  }`}
+                  style={{ color: o.color, backgroundColor: o.background }}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {panel === "voice" && (
+          <div className="absolute inset-x-0 bottom-full space-y-3 border-t border-zinc-800 bg-zinc-900 p-4 shadow-[0_-8px_24px_rgba(0,0,0,0.3)] md:left-auto md:right-4 md:mb-2 md:w-96 md:rounded-lg md:border lg:hidden">
             <select
               value={voice}
               onChange={(e) => setVoice(e.target.value)}
               className="w-full rounded-md border border-zinc-700 bg-zinc-950 px-2 py-2 text-sm"
             >
-              {voiceOptions}
+              {voiceOptions()}
             </select>
+            <label className="flex items-center gap-3 text-sm text-zinc-400">
+              <span className="shrink-0">Dialogue</span>
+              <select
+                value={dialogue}
+                onChange={(e) => changeDialogue(e.target.value)}
+                className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-2 text-sm"
+              >
+                <option value="">Same voice</option>
+                {voiceOptions(isDeviceVoice(voice) ? "device" : "edge")}
+              </select>
+            </label>
             <label className="flex items-center gap-3 text-sm text-zinc-400">
               <span className="w-12 shrink-0">Speed</span>
               <input
@@ -1887,8 +2270,11 @@ export default function ReaderPage({
 
         <div className="flex items-center gap-2 px-3 py-2 md:gap-3 md:px-4">
           <button
-            onClick={togglePlay}
-            className="flex items-center gap-2 rounded-md bg-orange-600 px-4 py-1.5 text-sm font-medium hover:bg-orange-500"
+            onClick={() => {
+              togglePlay();
+              if (!speaking && rs.listenScreen) openListening();
+            }}
+            className="flex items-center gap-2 rounded-md bg-orange-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-orange-500"
             title="Play/Pause (Space)"
           >
             {speaking ? (
@@ -1916,13 +2302,26 @@ export default function ReaderPage({
             <NextIcon />
           </button>
 
-          <div className="hidden min-w-0 flex-1 items-center gap-3 md:flex">
+          <div className="hidden min-w-0 flex-1 items-center gap-3 lg:flex">
             <select
               value={voice}
               onChange={(e) => setVoice(e.target.value)}
-              className="max-w-56 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs"
+              aria-label="Voice"
+              className="min-w-0 max-w-56 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs"
             >
-              {voiceOptions}
+              {voiceOptions()}
+            </select>
+            <select
+              value={dialogue}
+              onChange={(e) => changeDialogue(e.target.value)}
+              aria-label="Voice for dialogue"
+              title="Voice for dialogue"
+              className={`min-w-0 max-w-44 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs ${
+                dialogue ? "" : "text-zinc-400"
+              }`}
+            >
+              <option value="">Dialogue: same voice</option>
+              {voiceOptions(isDeviceVoice(voice) ? "device" : "edge")}
             </select>
             <label className="flex items-center gap-2 text-xs text-zinc-400">
               <input
@@ -1979,20 +2378,44 @@ export default function ReaderPage({
             )}
           </div>
 
-          {active && (
-            <span className="min-w-0 flex-1 truncate text-right text-xs text-zinc-500 md:hidden">
+          {active && !rs.listenScreen && (
+            <span className="min-w-0 flex-1 truncate text-right text-xs text-zinc-500 lg:hidden">
               {meta[active.chapter]?.title}
             </span>
           )}
+          {active && rs.listenScreen && (
+            <button
+              onClick={openListening}
+              className="ml-auto shrink-0 rounded p-2.5 text-zinc-400 hover:bg-zinc-800"
+              title="Open the listening screen"
+              aria-label="Open the listening screen"
+            >
+              <ChevronUpIcon width={18} height={18} />
+            </button>
+          )}
           <button
-            onClick={() => setTtsOpen((v) => !v)}
-            className={`ml-auto rounded p-2.5 md:hidden ${
-              ttsOpen
+            onClick={() => setPanel((p) => (p === "look" ? null : "look"))}
+            className={`${active && rs.listenScreen ? "" : "ml-auto"} shrink-0 rounded px-2.5 py-1.5 font-serif text-lg leading-none ${
+              panel === "look"
+                ? "bg-zinc-800 text-orange-500"
+                : "text-zinc-400 hover:bg-zinc-800"
+            }`}
+            title="Text size, spacing and background"
+            aria-label="Text and background"
+            aria-expanded={panel === "look"}
+          >
+            Aa
+          </button>
+          <button
+            onClick={() => setPanel((p) => (p === "voice" ? null : "voice"))}
+            className={`shrink-0 rounded p-2.5 lg:hidden ${
+              panel === "voice"
                 ? "bg-zinc-800 text-orange-500"
                 : "text-zinc-400 hover:bg-zinc-800"
             }`}
             title="Voice settings"
             aria-label="Voice settings"
+            aria-expanded={panel === "voice"}
           >
             <TuneIcon width={18} height={18} />
           </button>

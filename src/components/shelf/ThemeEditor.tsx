@@ -113,7 +113,7 @@ export default function ThemeEditor({ theme, assets, onClose, onSaved, onDelete 
             return (
               <div key={slot} className="space-y-1.5">
                 <p className="text-xs font-medium text-zinc-300">{label}</p>
-                <p className="text-[11px] text-zinc-600">{hint}</p>
+                <p className="text-[11px] text-zinc-500">{hint}</p>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button onClick={() => choose(slot, max)} className={btn}>
                     {imageOf(slot) ? "Replace image" : "Choose image"}

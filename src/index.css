@@ -5,11 +5,100 @@
   accent-color: var(--color-orange-600);
 }
 
+/* the stock zinc-500 is too dim for small text on the dark cards */
+@theme {
+  --color-zinc-500: #8b8b95;
+}
+
 body {
   @apply bg-zinc-950 text-zinc-100 antialiased;
 }
 
-/* Mobile navigation drawer (App.tsx) sliding in from the right. */
+@layer base {
+  button,
+  select,
+  input,
+  label,
+  a {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    transition:
+      background-color 0.12s,
+      border-color 0.12s,
+      color 0.12s;
+  }
+
+  /* orange buttons keep white text in the light themes */
+  .bg-orange-600 {
+    color: #fff;
+  }
+
+  /* instant press feedback; hover doesn't exist on a phone */
+  button:active:not(:disabled) {
+    filter: brightness(var(--press, 1.35));
+  }
+
+  /* fingers need more room than a mouse pointer */
+  @media (pointer: coarse) {
+    button,
+    select,
+    input:not([type="range"], [type="checkbox"]) {
+      min-height: 40px;
+    }
+    button {
+      min-width: 40px;
+    }
+    input[type="range"] {
+      height: 28px;
+    }
+    input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+    }
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-orange-500);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Listening view (ListenView.tsx): slides up, each new sentence moves in. */
+@keyframes listen-view {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes listen-line {
+  from {
+    transform: translateY(14px);
+    opacity: 0;
+  }
+}
+
+.listen-view {
+  animation: listen-view 0.24s ease-out;
+}
+
+.listen-line {
+  animation: listen-line 0.25s ease-out;
+}
+
+/* Reader chapter panel sliding in from the right. */
 @keyframes drawer-in {
   from {
     transform: translateX(100%);

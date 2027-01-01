@@ -33,7 +33,8 @@ class PlaybackService : Service() {
   private var wifiLock: WifiManager.WifiLock? = null
   private var title = ""
   private var chapter = ""
-  private var playing = false
+  @Volatile var playing = false
+    private set
 
   override fun onCreate() {
     super.onCreate()
@@ -73,7 +74,9 @@ class PlaybackService : Service() {
         intent.getStringExtra("chapter") ?: "",
         intent.getBooleanExtra("playing", false),
       )
-      ACTION_TOGGLE -> emit("toggle")
+      ACTION_TOGGLE ->
+        if (MediaControlBridge.instance != null) emit("toggle")
+        else stopSelf() // the widget outlived the app; its next tap opens it
       ACTION_NEXT -> emit("next")
       ACTION_PREV -> emit("prev")
       ACTION_SHUTDOWN -> shutdown()
@@ -122,6 +125,7 @@ class PlaybackService : Service() {
       this, NOTIFICATION_ID, buildNotification(),
       ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
     )
+    ReadingWidget.render(this)
   }
 
   /** Redraw with the current cover. */
@@ -184,6 +188,7 @@ class PlaybackService : Service() {
     session?.release()
     session = null
     instance = null
+    ReadingWidget.render(this)
     super.onDestroy()
   }
 

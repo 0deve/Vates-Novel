@@ -20,6 +20,10 @@ function load(): Pace {
   }
 }
 
+/** Two voices together have their own pace. */
+export const paceKey = (voice: string, dialogue: string) =>
+  dialogue ? `${voice}+${dialogue}` : voice;
+
 const speed = (rate: number) => Math.max(0.1, 1 + rate / 100);
 
 function voiceFactor(voice: string): number {

@@ -55,9 +55,33 @@ export const HeadphonesIcon = (props: P) => (
   </svg>
 );
 
-export const MenuIcon = (props: P) => (
+export const MoreIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M7 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM21 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z" />
+  </svg>
+);
+
+export const ListIcon = (props: P) => (
   <svg {...base(props)}>
     <path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h16v2H4z" />
+  </svg>
+);
+
+export const MoonIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z" />
+  </svg>
+);
+
+export const BooksIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M3 4h4v16H3zM9 4h4v16H9zM15.2 5l3.6-1 3.7 15.2-3.6 1z" />
+  </svg>
+);
+
+export const ChartIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M4 12h4v8H4zM10 4h4v16h-4zM16 8h4v12h-4z" />
   </svg>
 );
 
@@ -106,6 +130,12 @@ export const ExpandIcon = (props: P) => (
 export const CollapseIcon = (props: P) => (
   <svg {...base(props)}>
     <path d="M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z" />
+  </svg>
+);
+
+export const StarIcon = (props: P) => (
+  <svg {...base(props)}>
+    <path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.5l-6 3.4 1.3-6.7-5-4.7 6.8-.8z" />
   </svg>
 );
 

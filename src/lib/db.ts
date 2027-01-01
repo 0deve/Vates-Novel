@@ -6,6 +6,7 @@ import type {
   NovelDetails,
   NovelRow,
 } from "../types";
+import { readStatus, STATUS_LABELS, type ReadStatus } from "./status";
 import { schedulePush } from "./sync";
 
 let dbPromise: Promise<Database> | null = null;
@@ -22,6 +23,7 @@ export async function fetchLibrary(): Promise<LibraryNovel[]> {
     `SELECT n.id, n.source_id, n.novel_url, n.title, n.author, n.cover_url,
             n.status, n.summary, n.last_read_chapter, n.new_chapters_count,
             n.added_at, n.last_read_at, n.shelf_cover, n.shelf_mode, n.shelf_color, n.shelf_spine,
+            n.read_status, n.rating,
             (SELECT COUNT(*) FROM chapters c WHERE c.novel_id = n.id) AS chapter_count
      FROM novels n
      ORDER BY n.added_at DESC`,
@@ -38,6 +40,7 @@ export interface LibraryStats {
   novelsCompleted: number;
   novelsInProgress: number;
   novelsNotStarted: number;
+  novelsDropped: number;
   downloadedBytes: number;
 }
 
@@ -45,9 +48,14 @@ export interface LibraryStats {
 export async function fetchLibraryStats(): Promise<LibraryStats> {
   const db = await getDb();
 
-  const novels = await db.select<{ id: number; last_read_chapter: number | null }[]>(
-    `SELECT id, last_read_chapter FROM novels`,
-  );
+  const novels = await db.select<
+    {
+      id: number;
+      last_read_chapter: number | null;
+      status: string | null;
+      read_status: ReadStatus | null;
+    }[]
+  >(`SELECT id, last_read_chapter, status, read_status FROM novels`);
   const perNovelCounts = await db.select<{ novel_id: number; count: number }[]>(
     `SELECT novel_id, COUNT(*) AS count FROM chapters GROUP BY novel_id`,
   );
@@ -66,16 +74,12 @@ export async function fetchLibraryStats(): Promise<LibraryStats> {
   const downloadedBytes = totalsRows[0]?.bytes ?? 0;
 
   let chaptersRead = 0;
-  let novelsCompleted = 0;
-  let novelsInProgress = 0;
-  let novelsNotStarted = 0;
+  const byStatus = { not_started: 0, reading: 0, completed: 0, dropped: 0 };
   for (const n of novels) {
     const count = countByNovel.get(n.id) ?? 0;
     const read = Math.min(n.last_read_chapter ?? 0, count);
     chaptersRead += read;
-    if (read <= 0) novelsNotStarted++;
-    else if (count > 0 && read >= count) novelsCompleted++;
-    else novelsInProgress++;
+    byStatus[readStatus({ ...n, chapter_count: count })]++;
   }
 
   return {
@@ -85,9 +89,10 @@ export async function fetchLibraryStats(): Promise<LibraryStats> {
     chaptersUnread: Math.max(0, totalChapters - chaptersRead),
     chaptersDownloaded,
     chaptersNotDownloaded: Math.max(0, totalChapters - chaptersDownloaded),
-    novelsCompleted,
-    novelsInProgress,
-    novelsNotStarted,
+    novelsCompleted: byStatus.completed,
+    novelsInProgress: byStatus.reading,
+    novelsNotStarted: byStatus.not_started,
+    novelsDropped: byStatus.dropped,
     downloadedBytes,
   };
 }
@@ -268,6 +273,8 @@ export async function fetchWordStats(novelId: number, fromIdx: number | null): P
 export interface AudioDownload {
   chapter_id: number;
   voice: string;
+  /** Second voice for dialogue, "" when one voice reads everything. */
+  dialogue_voice: string;
   rate: number;
   pitch: number;
   bytes: number;
@@ -279,6 +286,7 @@ export async function recordAudioDownload(
   chapterId: number,
   novelId: number,
   voice: string,
+  dialogue: string,
   rate: number,
   pitch: number,
   bytes: number,
@@ -287,13 +295,13 @@ export async function recordAudioDownload(
   const db = await getDb();
   await db.execute(
     `INSERT INTO audio_downloads
-       (chapter_id, novel_id, voice, rate, pitch, bytes, segments, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, datetime('now'))
+       (chapter_id, novel_id, voice, rate, pitch, bytes, segments, dialogue_voice, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, datetime('now'))
      ON CONFLICT (chapter_id) DO UPDATE SET
        novel_id = excluded.novel_id, voice = excluded.voice, rate = excluded.rate,
        pitch = excluded.pitch, bytes = excluded.bytes, segments = excluded.segments,
-       created_at = excluded.created_at`,
-    [chapterId, novelId, voice, rate, pitch, bytes, segments],
+       dialogue_voice = excluded.dialogue_voice, created_at = excluded.created_at`,
+    [chapterId, novelId, voice, rate, pitch, bytes, segments, dialogue],
   );
 }
 
@@ -303,7 +311,7 @@ export async function fetchAudioDownloads(
 ): Promise<AudioDownload[]> {
   const db = await getDb();
   return db.select<AudioDownload[]>(
-    `SELECT chapter_id, voice, rate, pitch, bytes, segments
+    `SELECT chapter_id, voice, dialogue_voice, rate, pitch, bytes, segments
      FROM audio_downloads WHERE novel_id = $1`,
     [novelId],
   );
@@ -353,11 +361,22 @@ export async function savePosition(
   await db.execute(
     `UPDATE novels SET last_read_chapter = $1, last_read_segment = $2,
                        last_read_at = datetime('now'),
-                       position_updated_at = datetime('now')
+                       position_updated_at = datetime('now'),
+                       read_status = NULLIF(read_status, 'not_started')
      WHERE id = $3`,
     [chapterIdx, segment, novelId],
   );
   schedulePush();
+}
+
+export async function setReadStatus(novelId: number, status: ReadStatus | null): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE novels SET read_status = $1 WHERE id = $2`, [status, novelId]);
+}
+
+export async function setRating(novelId: number, rating: number | null): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE novels SET rating = $1 WHERE id = $2`, [rating, novelId]);
 }
 
 export interface RecentNovel {
@@ -376,6 +395,43 @@ export async function fetchRecents(limit = 5): Promise<RecentNovel[]> {
      ORDER BY last_read_at DESC LIMIT $1`,
     [limit],
   );
+}
+
+export interface WidgetNovel {
+  id: number;
+  title: string;
+  last_read_chapter: number | null;
+  last_read_segment: number | null;
+  tts_voice: string | null;
+  tts_dialogue_voice: string | null;
+  tts_rate: number | null;
+  /** Changes with the cover, which can be a whole image. */
+  cover_key: string;
+}
+
+const COVER_SQL = "COALESCE(NULLIF(shelf_cover, ''), cover_url, '')";
+
+/** The open novel, or the last one read. Small on purpose: this also runs while the
+ * app is hidden, when Android holds back large replies. */
+export async function fetchWidgetNovel(novelId?: number): Promise<WidgetNovel | undefined> {
+  const db = await getDb();
+  const rows = await db.select<WidgetNovel[]>(
+    `SELECT id, title, last_read_chapter, last_read_segment, tts_voice, tts_dialogue_voice, tts_rate,
+            id || '|' || length(${COVER_SQL}) || '|' || substr(${COVER_SQL}, -80) AS cover_key
+     FROM novels WHERE ${novelId === undefined ? "last_read_at IS NOT NULL" : "id = $1"}
+     ORDER BY last_read_at DESC LIMIT 1`,
+    novelId === undefined ? [] : [novelId],
+  );
+  return rows[0];
+}
+
+export async function fetchCover(novelId: number): Promise<string> {
+  const db = await getDb();
+  const rows = await db.select<{ cover: string }[]>(
+    `SELECT ${COVER_SQL} AS cover FROM novels WHERE id = $1`,
+    [novelId],
+  );
+  return rows[0]?.cover ?? "";
 }
 
 /** Delete one chapter's downloaded content (the chapter entry stays). */
@@ -487,13 +543,15 @@ async function clearDeletion(sourceId: string, novelUrl: string): Promise<void> 
 export async function saveTtsSettings(
   novelId: number,
   voice: string,
+  dialogue: string,
   rate: number,
   pitch: number,
 ): Promise<void> {
   const db = await getDb();
   await db.execute(
-    `UPDATE novels SET tts_voice = $1, tts_rate = $2, tts_pitch = $3 WHERE id = $4`,
-    [voice, rate, pitch, novelId],
+    `UPDATE novels SET tts_voice = $1, tts_rate = $2, tts_pitch = $3, tts_dialogue_voice = $4
+     WHERE id = $5`,
+    [voice, rate, pitch, dialogue || null, novelId],
   );
 }
 
@@ -739,6 +797,7 @@ export async function writeLibraryBackup(
           last_read_segment: n.last_read_segment,
           position_updated_at: n.position_updated_at,
           tts_voice: n.tts_voice,
+          tts_dialogue_voice: n.tts_dialogue_voice,
           tts_rate: n.tts_rate,
           tts_pitch: n.tts_pitch,
           dictionary: dictByNovel.get(n.id) ?? [],
@@ -749,6 +808,8 @@ export async function writeLibraryBackup(
           shelf_mode: n.shelf_mode,
           shelf_color: n.shelf_color,
           shelf_spine: n.shelf_spine,
+          read_status: n.read_status,
+          rating: n.rating,
         },
       }),
     );
@@ -776,8 +837,9 @@ async function restoreNovel(n: any): Promise<number | null> {
     `INSERT OR IGNORE INTO novels
        (source_id, novel_url, title, author, cover_url, status, summary,
         last_read_chapter, last_read_segment, position_updated_at,
-        tts_voice, tts_rate, tts_pitch, shelf_cover, shelf_mode, shelf_color, shelf_spine)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        tts_voice, tts_rate, tts_pitch, shelf_cover, shelf_mode, shelf_color, shelf_spine,
+        read_status, rating, tts_dialogue_voice)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
     [
       n.source_id,
       n.novel_url,
@@ -796,6 +858,9 @@ async function restoreNovel(n: any): Promise<number | null> {
       n.shelf_mode ?? null,
       n.shelf_color ?? null,
       n.shelf_spine ?? null,
+      n.read_status in STATUS_LABELS ? n.read_status : null,
+      n.rating >= 1 && n.rating <= 5 ? n.rating : null,
+      n.tts_dialogue_voice ?? null,
     ],
   );
   if (res.rowsAffected === 0) return null; // same source_id + novel_url
@@ -1019,6 +1084,46 @@ export async function findInChapters(
     [escapeHtml(query), novelId, limit],
   );
   return rows.map((r) => ({ ...r, snippet: snippetText(r.snippet) }));
+}
+
+// GLOB is case-sensitive and knows character ranges, unlike LIKE.
+const NOT_LETTER = "[^A-Za-zÀ-ɏ]";
+const wordPattern = (name: string) => `*${NOT_LETTER}${name}${NOT_LETTER}*`;
+const midSentence = (name: string) => `*[a-z0-9,;] ${name}${NOT_LETTER}*`;
+
+/** How many of the 40 nearest chapters use a word with a capital in the middle of
+ * a sentence (`middle`, and `phrase` for the whole name) or in lowercase. */
+export async function capitalUse(novelId: number, idx: number, word: string, phrase: string) {
+  const db = await getDb();
+  const [r] = await db.select<{ middle: number; phrase: number; lower: number }[]>(
+    `SELECT COALESCE(SUM(content GLOB $1), 0) AS middle, COALESCE(SUM(content GLOB $2), 0) AS phrase,
+            COALESCE(SUM(content GLOB $3), 0) AS lower
+     FROM (SELECT content FROM chapters WHERE novel_id = $4 AND content IS NOT NULL
+           ORDER BY abs(idx - $5) LIMIT 40)`,
+    [midSentence(word), midSentence(phrase), wordPattern(word.toLowerCase()), novelId, idx],
+  );
+  return r;
+}
+
+/** Downloaded chapters before `idx` with this exact name, oldest first. `strict`
+ * leaves out the start of sentences, for names that are also ordinary words. */
+export async function chaptersWithName(novelId: number, idx: number, name: string, strict: boolean) {
+  const db = await getDb();
+  return db.select<{ idx: number; title: string }[]>(
+    `SELECT idx, title FROM chapters
+     WHERE novel_id = $1 AND idx < $2 AND instr(content, $3) > 0 AND content GLOB $4
+     ORDER BY idx`,
+    [novelId, idx, name, strict ? midSentence(name) : wordPattern(name)],
+  );
+}
+
+export async function countMissingBefore(novelId: number, idx: number): Promise<number> {
+  const db = await getDb();
+  const [r] = await db.select<{ n: number }[]>(
+    `SELECT COUNT(*) AS n FROM chapters WHERE novel_id = $1 AND idx < $2 AND content IS NULL`,
+    [novelId, idx],
+  );
+  return r.n;
 }
 
 /** Plain text of an HTML excerpt that may start or end inside a tag. */

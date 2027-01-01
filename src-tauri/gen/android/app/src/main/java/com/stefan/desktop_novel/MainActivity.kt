@@ -1,7 +1,9 @@
 package com.stefan.desktop_novel
 
+import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +25,38 @@ class MainActivity : TauriActivity() {
     mediaBridge = MediaControlBridge(this, webView).also {
       webView.addJavascriptInterface(it, "NativeMedia")
     }
+    // after tauri has added its own, the last one added goes first
+    webView.post { addBackHandler(webView) }
+  }
+
+  // webView.goBack() skips screens that opened without a touch on the page,
+  // like the book opened from the widget, and closed the app instead.
+  private fun addBackHandler(webView: WebView) {
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        webView.evaluateJavascript("!!window.navigation?.canGoBack && (history.back(), true)") {
+          if (it != "true") {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      }
+    })
+  }
+
+  /** Which widget button opened the app; the page picks it up with takeLaunch. */
+  private fun readLaunch(intent: Intent?) {
+    val kind = intent?.getStringExtra("widget") ?: return
+    // reopened from the recent apps, which repeats the old intent
+    if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    MediaControlBridge.launch = "$kind:${intent.getIntExtra("novel", 0)}"
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    readLaunch(intent)
+    mediaBridge?.emitAction("launch")
   }
 
   override fun onStart() {
@@ -48,6 +82,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    if (savedInstanceState == null) readLaunch(intent)
     // super.onCreate loads the Rust library (Rust.onActivityCreate), so the
     // external fun above only resolves after it.
     super.onCreate(savedInstanceState)

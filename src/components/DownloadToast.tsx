@@ -83,7 +83,7 @@ function ProgressCard({
   );
 }
 
-/** raised lifts the stack clear of the reader's player bar. */
+/** raised lifts the stack clear of the reader's player bar (phones always have a bar there). */
 export default function DownloadToast({ raised = false }: { raised?: boolean }) {
   const job = useSyncExternalStore(subscribeDownloads, getDownloadJob);
   const audio = useSyncExternalStore(
@@ -95,7 +95,7 @@ export default function DownloadToast({ raised = false }: { raised?: boolean }) 
   return (
     <div
       className={`fixed right-4 z-40 flex flex-col gap-2 ${
-        raised ? "bottom-20" : "bottom-4"
+        raised ? "bottom-20" : "bottom-20 md:bottom-4"
       }`}
     >
       {job &&

@@ -8,6 +8,8 @@ one codebase with [Tauri v2](https://v2.tauri.app/), [React](https://reactjs.org
 
 ## Features
 
+- Your own status (not started, reading, completed, dropped) and star rating
+  for each novel
 - Library with collections, search, sorting, reading progress, and update
   checks manual or automatic on launch
 - Browse and download novels from sources; download everything or just the
@@ -15,15 +17,22 @@ one codebase with [Tauri v2](https://v2.tauri.app/), [React](https://reactjs.org
   (and a progress notification on Android)
 - A reader that scrolls from one chapter straight into the next, tracks your
   exact position, and opens a slide-in chapter list for jumping around.
-  Font, size, spacing, width and color are all adjustable
+  Font, size, spacing, width, text color and background (dark,
+  full black for OLED, paper, white and more) are adjustable, partly while reading
+- Themes for the whole app (dark, OLED black, paper, white and more), with an
+  optional switch between a day and a night theme
+- Optional full-screen listening view with the cover and the current sentence
 - Text-to-speech with word-level highlighting, from Edge voices online or the
   device's own voices offline (the Android TTS engine, or whatever the desktop
   provides). Edge audio is cached on disk for offline re-listening
+- Optional second voice for dialogue, chosen per novel
+- Sleep timer, which asks the next time where you fell asleep
 - Chapter audio can be downloaded in advance: one chapter, or the next
   5/10/25/50/100 (or all) from where you are. A download keeps the voice, speed
   and pitch it started with, and carries on after you leave the reader
+- Android home screen widget with your last book
 - Android: media notification with lock-screen controls, background playback
-  and downloads with the screen off, slide-in navigation, hardware back support
+  and downloads with the screen off, bottom tab navigation, hardware back support
 - Import local `.epub`/`.pdf`/`.txt` files, export novels to EPUB/TXT, full library
   backup/restore as JSON
 - Device sync: library and reading progress across devices via a self-hosted
@@ -31,6 +40,7 @@ one codebase with [Tauri v2](https://v2.tauri.app/), [React](https://reactjs.org
 - Pronunciation dictionary (global and per-novel find/replace before speech)
 - Bookmarks, find in chapter (or across all downloaded chapters), and a
   chapter progress label (hold it to move it), each toggleable in Settings
+- Hold a name in the text to see where it first and last came up
 - Hide the reader controls for a clean page, and set or undo your reading spot
   from the chapter list or by holding a paragraph
 

@@ -8,6 +8,7 @@ import {
   saveChapterContent,
   type DictRule,
 } from "./db";
+import { speechParts } from "./dialogue";
 import { applyRules } from "./dictionary";
 import { hasSpeakableText } from "./highlight";
 import {
@@ -22,6 +23,8 @@ import type { ChapterMeta, NovelRow } from "../types";
 /** voice settings a batch is pinned to; the audio cache is keyed by these. */
 export interface AudioSettings {
   voice: string;
+  /** Second voice for dialogue, "" for none. */
+  dialogue: string;
   rate: number;
   pitch: number;
 }
@@ -111,19 +114,27 @@ async function cacheChapter(
     await saveChapterContent(row.id, content, cc.title);
   }
   // mirror playback so cache keys match: filter, then apply the dictionary.
-  const texts = segmentChapter(content)
+  const parts = segmentChapter(content)
     .filter(hasSpeakableText)
-    .map((s) => applyRules(s, rules));
-  if (texts.length === 0) throw new Error("nothing to synthesize");
-  const report = await cacheSegments(texts, a.voice, a.rate, a.pitch);
+    .flatMap((s) => speechParts(s, a.voice, a.dialogue));
+  if (parts.length === 0) throw new Error("nothing to synthesize");
+  let bytes = 0;
+  let segments = 0;
+  for (const voice of new Set(parts.map((p) => p.voice))) {
+    const texts = parts.filter((p) => p.voice === voice).map((p) => applyRules(p.text, rules));
+    const report = await cacheSegments(texts, voice, a.rate, a.pitch);
+    bytes += report.bytes;
+    segments += report.segments;
+  }
   await recordAudioDownload(
     chapter.id,
     novel.id,
     a.voice,
+    a.dialogue,
     a.rate,
     a.pitch,
-    report.bytes,
-    report.segments,
+    bytes,
+    segments,
   );
 }
 

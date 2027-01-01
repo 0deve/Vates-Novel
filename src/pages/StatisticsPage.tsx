@@ -55,8 +55,9 @@ export default function StatisticsPage() {
       <Section title="Library">
         <StatCard label="Novels" value={stats.totalNovels} />
         <StatCard label="Completed" value={stats.novelsCompleted} />
-        <StatCard label="In Progress" value={stats.novelsInProgress} />
+        <StatCard label="Reading" value={stats.novelsInProgress} />
         <StatCard label="Not Started" value={stats.novelsNotStarted} />
+        <StatCard label="Dropped" value={stats.novelsDropped} />
       </Section>
 
       <Section title="Chapters">

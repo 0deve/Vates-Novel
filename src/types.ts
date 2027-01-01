@@ -1,5 +1,7 @@
 // Shared types mirroring the Rust structs in src-tauri/src/{sources,tts}.rs
 
+import type { ReadStatus } from "./lib/status";
+
 export interface SourceInfo {
   id: string;
   name: string;
@@ -94,6 +96,10 @@ export interface LibraryNovel {
   shelf_color: string | null;
   /** Custom spine image (data URL). */
   shelf_spine: string | null;
+  /** Set by the reader; null = worked out from progress (lib/status.ts). */
+  read_status: ReadStatus | null;
+  /** The reader's own rating, 1-5. */
+  rating: number | null;
 }
 
 /** Full novel row including reading position and per-novel TTS settings. */
@@ -101,6 +107,7 @@ export interface NovelRow extends LibraryNovel {
   last_read_chapter: number | null;
   last_read_segment: number | null;
   tts_voice: string | null;
+  tts_dialogue_voice: string | null;
   tts_rate: number | null;
   tts_pitch: number | null;
   /** Original epub/pdf kept for books from book sources. */

@@ -126,7 +126,7 @@ export default function LogViewer() {
       {status && <p className="mb-2 break-all text-xs text-zinc-500">{status}</p>}
       <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-zinc-900 p-2 font-mono text-[11px] leading-relaxed">
         {shown.length === 0 ? (
-          <p className="p-2 text-zinc-600">No log entries.</p>
+          <p className="p-2 text-zinc-500">No log entries.</p>
         ) : (
           shown.map((e, i) => {
             const lv = levelOf(e);

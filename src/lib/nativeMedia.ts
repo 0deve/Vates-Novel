@@ -7,6 +7,11 @@ interface NativeMediaInterface {
   playbackUpdate(title: string, chapter: string, playing: boolean): void;
   playbackCover(data: string): void;
   playbackStop(): void;
+  screenColor(hex: string): void;
+  widgetUpdate(novelId: number, title: string, chapter: string, left: string): void;
+  widgetCover(data: string): void;
+  /** What the app was opened for: "play:12", "read:12" or "". Clears it. */
+  takeLaunch(): string;
   downloadUpdate(title: string, done: number, total: number): void;
   downloadEnd(): void;
   audioDownloadUpdate(
@@ -49,6 +54,15 @@ export function playbackUpdate(
 export function playbackCover(data: string): void {
   try {
     window.NativeMedia?.playbackCover(data);
+  } catch {
+    // ignore
+  }
+}
+
+/** color behind the status and navigation bars */
+export function screenColor(hex: string): void {
+  try {
+    window.NativeMedia?.screenColor(hex);
   } catch {
     // ignore
   }
@@ -107,6 +121,7 @@ export type MediaAction =
   | "next"
   | "prev"
   | "stop"
+  | "launch"
   | "download-stop"
   | "audio-download-stop";
 

@@ -1,14 +1,18 @@
 package com.stefan.desktop_novel
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.util.Base64
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
 
 /**
  * JS interface `window.NativeMedia`: drives the playback and download
@@ -61,6 +65,11 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
     // back to hidden first, so the real change to visible repaints the page
     restPage()
     activityVisible = true
+    // on unlock the window can be visible before this runs; android won't tell
+    // the page again, and it would stay frozen on its last frame.
+    if (webView.windowVisibility == View.VISIBLE) {
+      webView.dispatchWindowVisibilityChanged(View.VISIBLE)
+    }
   }
 
   fun onActivityStop() {
@@ -105,6 +114,35 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
     } catch (e: IllegalArgumentException) {
       null
     }
+
+  /** Color of the bands behind the status and navigation bars; their icons turn dark on a light one. */
+  @JavascriptInterface
+  fun screenColor(hex: String) {
+    webView.post {
+      val activity = context as? Activity ?: return@post
+      val color = Color.parseColor(hex)
+      activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(color)
+      val light = ColorUtils.calculateLuminance(color) > 0.5
+      WindowCompat.getInsetsController(activity.window, webView).apply {
+        isAppearanceLightStatusBars = light
+        isAppearanceLightNavigationBars = light
+      }
+    }
+  }
+
+  /** Book shown on the home screen widget; id 0 means none. */
+  @JavascriptInterface
+  fun widgetUpdate(novelId: Int, title: String, chapter: String, left: String) =
+    ReadingWidget.save(context.applicationContext, novelId, title, chapter, left)
+
+  /** Its cover as a data: URL; empty clears it. */
+  @JavascriptInterface
+  fun widgetCover(data: String) =
+    ReadingWidget.saveCover(context.applicationContext, if (data.isEmpty()) null else decodeCover(data))
+
+  /** What the widget opened the app for ("play:12", "read:12"), once. */
+  @JavascriptInterface
+  fun takeLaunch(): String = launch.also { launch = "" }
 
   @JavascriptInterface
   fun playbackStop() {
@@ -160,5 +198,6 @@ class MediaControlBridge(private val context: Context, private val webView: WebV
   companion object {
     private const val COVER_PX = 512
     @Volatile var instance: MediaControlBridge? = null
+    @Volatile var launch = ""
   }
 }

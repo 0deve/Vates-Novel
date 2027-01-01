@@ -36,6 +36,8 @@ import {
   removeNovel,
   saveChapterContent,
   setNovelCollection,
+  setRating,
+  setReadStatus,
   updateNovelInfo,
   type Collection,
   type DictRule,
@@ -50,17 +52,21 @@ import {
   getAudioDownloadJob,
   startAudioDownload,
   subscribeAudioDownloads,
+  type AudioSettings,
 } from "../lib/audioDownloads";
 import { useSyncExternalStore } from "react";
 import type { ChapterMeta, NovelRow, VoiceInfo } from "../types";
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, EditIcon, HeadphonesIcon } from "../components/icons";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, EditIcon,
+  MoreIcon, HeadphonesIcon } from "../components/icons";
 import MigrateDialog from "../components/MigrateDialog";
 import { formatMinutes, formatWords } from "../lib/format";
-import { listenMinutesForWords } from "../lib/pace";
+import { dialogueVoice } from "../lib/dialogue";
+import { listenMinutesForWords, paceKey } from "../lib/pace";
 import { loadReaderSettings } from "../lib/settings";
-
-/** Settings a chapter's offline audio was downloaded at (the cache is keyed by these). */
-type AudioDlSettings = { voice: string; rate: number; pitch: number };
+import { autoStatus, readStatus, STATUS_LABELS, type ReadStatus } from "../lib/status";
+import MenuButton from "../components/MenuButton";
+import NewCollection from "../components/NewCollection";
+import StarRating from "../components/StarRating";
 
 /** Which Edge voice/rate/pitch this novel's audio downloads use: the saved
  * per-novel voice if it's an Edge one, otherwise Aria (or the first Edge voice).
@@ -76,6 +82,7 @@ function resolveAudioSettings(novel: NovelRow, voices: VoiceInfo[]) {
     : (fallback?.short_name ?? "");
   return {
     voice,
+    dialogue: dialogueVoice(voice, novel.tts_dialogue_voice),
     rate: novel.tts_rate ?? 0,
     pitch: novel.tts_pitch ?? 0,
     voiceShort,
@@ -88,6 +95,9 @@ interface Props {
   onBack: () => void;
   onRead: (chapterIdx: number | null, segment: number | null) => void;
 }
+
+const menuItem =
+  "block w-full px-4 py-2.5 text-left text-sm hover:bg-zinc-800 disabled:opacity-50 disabled:hover:bg-transparent";
 
 export default function NovelPage({ novelId, onBack, onRead }: Props) {
   const [novel, setNovel] = useState<NovelRow | null>(null);
@@ -115,30 +125,11 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
     await reload();
   }
   // Offline TTS audio: chapter id -> settings it was downloaded at.
-  const [audioDl, setAudioDl] = useState<Map<number, AudioDlSettings>>(
+  const [audioDl, setAudioDl] = useState<Map<number, AudioSettings>>(
     new Map(),
   );
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const rulesRef = useRef<DictRule[]>([]);
-  // Download menu: fixed-position and clamped to the viewport, so it can't
-  // widen the page when the button sits near the right edge.
-  const dlButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [dlMenuPos, setDlMenuPos] = useState<{ left: number; top: number } | null>(
-    null,
-  );
-
-  function toggleDlMenu() {
-    if (dlMenuPos) {
-      setDlMenuPos(null);
-      return;
-    }
-    const r = dlButtonRef.current?.getBoundingClientRect();
-    if (!r) return;
-    setDlMenuPos({
-      left: Math.max(8, Math.min(r.left, window.innerWidth - 248)),
-      top: r.bottom + 4,
-    });
-  }
 
   useEffect(() => {
     setVisibleCount(100);
@@ -171,7 +162,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
       new Map(
         adl.map((r) => [
           r.chapter_id,
-          { voice: r.voice, rate: r.rate, pitch: r.pitch },
+          { voice: r.voice, dialogue: r.dialogue_voice, rate: r.rate, pitch: r.pitch },
         ]),
       ),
     );
@@ -249,7 +240,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
     void startAudioDownload(
       novel,
       [c],
-      { voice: a.voice, rate: a.rate, pitch: a.pitch },
+      { voice: a.voice, dialogue: a.dialogue, rate: a.rate, pitch: a.pitch },
       rulesRef.current,
     ).then((ok) => {
       if (!ok) setStatus("Another audio download is already running.");
@@ -263,7 +254,6 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
    */
   function startDownload(count: number | null) {
     if (!novel) return;
-    setDlMenuPos(null);
     let list = chapters;
     if (count !== null) {
       const startOrdinal = Math.max(
@@ -306,9 +296,21 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
     );
   }
 
-  async function addNewCollection() {
-    const name = window.prompt("New collection name:");
-    if (!name || !name.trim()) return;
+  async function changeStatus(status: ReadStatus) {
+    if (!novel) return;
+    // same as the automatic one: keep it automatic
+    const read_status = status === autoStatus(novel) ? null : status;
+    setNovel({ ...novel, read_status });
+    await setReadStatus(novelId, read_status);
+  }
+
+  async function changeRating(rating: number | null) {
+    if (!novel) return;
+    setNovel({ ...novel, rating });
+    await setRating(novelId, rating);
+  }
+
+  async function addNewCollection(name: string) {
     const id = await createCollection(name);
     await setNovelCollection(novelId, id, true);
     const cols = await fetchCollections();
@@ -420,13 +422,14 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
       ? Math.round(((readOrdinal + 1) / chapters.length) * 100)
       : 0;
 
+  const fromSource = novel.source_id !== "local" && !isBook;
   const audio = resolveAudioSettings(novel, voices);
-  const audioMatches = (s: AudioDlSettings | undefined) =>
-    !!s && s.voice === audio.voice && s.rate === audio.rate && s.pitch === audio.pitch;
+  const audioMatches = (s: AudioSettings | undefined) =>
+    !!s && s.voice === audio.voice && s.dialogue === audio.dialogue && s.rate === audio.rate && s.pitch === audio.pitch;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      <button onClick={onBack} className="text-sm text-zinc-400 hover:text-white">
+      <button onClick={onBack} className="text-sm text-zinc-400 hover:text-zinc-100">
         Back to Library
       </button>
 
@@ -507,6 +510,8 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                 const exact = words.chaptersCounted === words.chaptersTotal;
                 const total = words.known + avg * (words.chaptersTotal - words.chaptersCounted);
                 const rate = novel.tts_rate ?? 0;
+                const voice = novel.tts_voice ?? "";
+                const pace = paceKey(voice, dialogueVoice(voice, novel.tts_dialogue_voice));
                 const wpm = loadReaderSettings().readingWpm;
                 const approx = exact ? "" : "~";
                 return (
@@ -521,12 +526,28 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                     {approx}
                     {formatWords(Math.round(total))} · {approx}
                     {formatMinutes(total / wpm)} reading · {approx}
-                    {formatMinutes(listenMinutesForWords(total, novel.tts_voice ?? "", rate))} listening ({(1 + rate / 100).toFixed(1)}x)
+                    {formatMinutes(listenMinutesForWords(total, pace, rate))} listening ({(1 + rate / 100).toFixed(1)}x)
                   </p>
                 );
               })()}
             </>
           )}
+
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <select
+              value={readStatus(novel)}
+              onChange={(e) => void changeStatus(e.target.value as ReadStatus)}
+              aria-label="Reading status"
+              className="h-10 rounded-md border border-zinc-700 bg-zinc-900 px-3 text-sm"
+            >
+              {Object.entries(STATUS_LABELS).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <StarRating value={novel.rating} onChange={(r) => void changeRating(r)} />
+          </div>
 
           {/* Completion */}
           <div className="mt-2 flex items-center gap-3">
@@ -540,177 +561,131 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
               {progressPct}%
             </span>
           </div>
-
-          {/* Collections */}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {collections.map((c) => {
-              const member = myCollections.includes(c.id);
-              return (
-                <button
-                  key={c.id}
-                  onClick={() => toggleCollection(c)}
-                  className={`rounded-full px-3 py-1.5 text-xs ${
-                    member
-                      ? "bg-orange-600 text-white"
-                      : "bg-zinc-800 text-zinc-500 hover:bg-zinc-700"
-                  }`}
-                >
-                  {c.name}
-                </button>
-              );
-            })}
-            <button
-              onClick={addNewCollection}
-              className="rounded-full bg-zinc-800 px-3 py-1.5 text-xs text-zinc-500 hover:bg-zinc-700"
-            >
-              + New Collection
-            </button>
-          </div>
-
-          {novel.summary && (
-            <div className="mt-2">
-              <p
-                className={`text-sm text-zinc-500 ${
-                  summaryExpanded ? "" : "line-clamp-3"
-                }`}
-              >
-                {novel.summary}
-              </p>
-              {novel.summary.length > 200 && (
-                <button
-                  onClick={() => setSummaryExpanded((v) => !v)}
-                  className="mt-1 text-xs font-medium text-orange-400 hover:text-orange-300"
-                >
-                  {summaryExpanded ? "Show less" : "Read more"}
-                </button>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Actions live below the cover row at full width, so on a phone they
-          wrap into tidy rows instead of stacking in the narrow column beside
-          the cover. */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() =>
-              onRead(novel.last_read_chapter, novel.last_read_segment)
-            }
-            className="rounded-md bg-orange-600 px-4 py-2 text-sm font-medium hover:bg-orange-500"
-          >
-            {novel.last_read_chapter != null
-              ? "Continue Reading"
-              : "Start Reading"}
-          </button>
-          {novel.source_id !== "local" && !isBook && (
-            <>
-              <button
-                onClick={checkForNewChapters}
-                className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700"
-                title="Re-fetch the chapter list from the source and add any new chapters"
-              >
-                Check for New Chapters
-              </button>
-              <button
-                ref={dlButtonRef}
-                onClick={toggleDlMenu}
-                disabled={batchBusy || downloadedCount === chapters.length}
-                className="flex items-center gap-1 rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
-              >
+      <div className="flex gap-2">
+        <button
+          onClick={() => onRead(novel.last_read_chapter, novel.last_read_segment)}
+          className="flex-1 rounded-md bg-orange-600 px-4 py-2 text-sm font-medium text-white hover:bg-orange-500 sm:min-w-48 sm:flex-none"
+        >
+          {novel.last_read_chapter != null ? "Continue Reading" : "Start Reading"}
+        </button>
+        {fromSource && (
+          <MenuButton
+            button={
+              <>
                 {batchBusy ? "Downloading…" : "Download"}
                 {!batchBusy && <ChevronDownIcon />}
+              </>
+            }
+            disabled={batchBusy || downloadedCount === chapters.length}
+            className="flex items-center gap-1 rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
+          >
+            <div className="px-4 py-2 text-xs text-zinc-500">From your reading position</div>
+            {[25, 50, 100].map((n) => (
+              <button key={n} onClick={() => startDownload(n)} className={menuItem}>
+                Next {n} chapters
               </button>
-              {dlMenuPos && (
-                <>
-                  <div
-                    className="fixed inset-0 z-10"
-                    onClick={() => setDlMenuPos(null)}
-                  />
-                  <div
-                    className="fixed z-20 w-60 overflow-hidden rounded-md border border-zinc-700 bg-zinc-900 shadow-xl"
-                    style={{ left: dlMenuPos.left, top: dlMenuPos.top }}
-                  >
-                    <div className="px-3 py-2 text-xs text-zinc-500">
-                      From your reading position
-                    </div>
-                    {[25, 50, 100].map((n) => (
-                      <button
-                        key={n}
-                        onClick={() => startDownload(n)}
-                        className="w-full px-3 py-2 text-left text-sm hover:bg-zinc-800"
-                      >
-                        Next {n} chapters
-                      </button>
-                    ))}
-                    <div className="border-t border-zinc-800" />
-                    <button
-                      onClick={() => startDownload(null)}
-                      className="w-full px-3 py-2 text-left text-sm hover:bg-zinc-800"
-                    >
-                      All chapters ({chapters.length - downloadedCount}{" "}
-                      remaining)
-                    </button>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-          {novel.book_file && (
-            <button
-              onClick={exportOriginal}
-              className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700"
-              title="Save the original downloaded book file"
-            >
-              Export Original
+            ))}
+            <div className="my-1 border-t border-zinc-800" />
+            <button onClick={() => startDownload(null)} className={menuItem}>
+              All chapters ({chapters.length - downloadedCount} remaining)
+            </button>
+          </MenuButton>
+        )}
+        <MenuButton
+          button={<MoreIcon width={20} height={20} />}
+          label="More"
+          className="flex h-full items-center rounded-md bg-zinc-800 px-2.5 py-2 hover:bg-zinc-700"
+        >
+          {fromSource && (
+            <button onClick={checkForNewChapters} className={menuItem}>
+              Check for new chapters
             </button>
           )}
           {!isBook && (
-            <button
-              onClick={() => setMigrating(true)}
-              disabled={batchBusy}
-              className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
-              title="Move this novel to another source, keeping your progress"
-            >
-              Migrate
-            </button>
-          )}
-          {!isAndroid() && (
-            <button
-              onClick={openFolder}
-              className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700"
-              title="Open the folder containing the app's database"
-            >
-              Open Data Folder
+            <button onClick={() => setMigrating(true)} disabled={batchBusy} className={menuItem}>
+              Move to another source
             </button>
           )}
           <button
             onClick={exportBook}
             disabled={exporting || downloadedCount === 0}
-            className="rounded-md bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700 disabled:opacity-50"
-            title="Export downloaded chapters to an .epub or .txt file"
+            className={menuItem}
           >
-            {exporting ? "Exporting…" : "Export Novel"}
+            {exporting ? "Exporting…" : "Export novel"}
           </button>
+          {novel.book_file && (
+            <button onClick={exportOriginal} className={menuItem}>
+              Export original file
+            </button>
+          )}
+          {!isAndroid() && (
+            <button onClick={openFolder} className={menuItem}>
+              Open data folder
+            </button>
+          )}
+          <div className="my-1 border-t border-zinc-800" />
           <button
             onClick={clearDownloads}
             disabled={batchBusy || downloadedCount === 0}
-            className="rounded-md bg-zinc-800 px-4 py-2 text-sm text-red-400 hover:bg-zinc-700 disabled:opacity-50"
+            className={`${menuItem} text-red-400`}
           >
-            Delete Downloads
+            Delete downloads
           </button>
           <button
             onClick={removeFromLibrary}
             disabled={batchBusy}
-            className="rounded-md bg-zinc-800 px-4 py-2 text-sm text-red-400 hover:bg-zinc-700 disabled:opacity-50"
+            className={`${menuItem} text-red-400`}
           >
-            Remove from Library
+            Remove from library
           </button>
-        </div>
+        </MenuButton>
       </div>
 
       {status && <p className="break-words text-sm text-zinc-500">{status}</p>}
+
+      {/* Collections */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {collections.map((c) => {
+          const member = myCollections.includes(c.id);
+          return (
+            <button
+              key={c.id}
+              onClick={() => toggleCollection(c)}
+              className={`rounded-full px-3 py-1.5 text-xs ${
+                member
+                  ? "bg-orange-600 text-white"
+                  : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
+              }`}
+            >
+              {c.name}
+            </button>
+          );
+        })}
+        <NewCollection onCreate={addNewCollection} />
+      </div>
+
+      {novel.summary && (
+        <div>
+          <p
+            className={`text-sm text-zinc-500 ${
+              summaryExpanded ? "" : "line-clamp-3"
+            }`}
+          >
+            {novel.summary}
+          </p>
+          {novel.summary.length > 200 && (
+            <button
+              onClick={() => setSummaryExpanded((v) => !v)}
+              className="mt-1 text-xs font-medium text-orange-400 hover:text-orange-300"
+            >
+              {summaryExpanded ? "Show less" : "Read more"}
+            </button>
+          )}
+        </div>
+      )}
 
       {hiddenList.length > 0 && (
         <div className="rounded-lg border border-zinc-800">
@@ -742,7 +717,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
                 <li key={h.id} className="flex items-start gap-2 px-3 py-2 text-sm">
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 text-zinc-400">{h.text}</p>
-                    <p className="text-xs text-zinc-600">
+                    <p className="text-xs text-zinc-500">
                       {h.chapter_idx === null
                         ? "Everywhere in this book"
                         : (chapters.find((c) => c.idx === h.chapter_idx)?.title ?? `Chapter ${h.chapter_idx}`)}
@@ -796,7 +771,10 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
         </div>
         {audio.canDownload && (
           <p className="mb-2 text-xs text-orange-500/80">
-            Audio downloads use {audio.voiceShort} at{" "}
+            Audio downloads use {audio.voiceShort}
+            {audio.dialogue &&
+              ` and ${voices.find((v) => v.name === audio.dialogue)?.short_name ?? "a second voice"} for dialogue,`}{" "}
+            at{" "}
             {(1 + audio.rate / 100).toFixed(1)}x. You can change this in the
             reader.
           </p>
@@ -882,7 +860,7 @@ export default function NovelPage({ novelId, onBack, onRead }: Props) {
         </ul>
         {sorted.length > visibleCount && (
           <div className="mt-2 flex items-center justify-between gap-2">
-            <p className="text-xs text-zinc-600">
+            <p className="text-xs text-zinc-500">
               Showing {visibleCount} of {sorted.length}
             </p>
             <button

@@ -223,6 +223,21 @@ pub fn run() {
                   CREATE INDEX IF NOT EXISTS idx_hidden_novel ON hidden_paragraphs (novel_id);",
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 13,
+            description: "reading status and rating",
+            sql: "ALTER TABLE novels ADD COLUMN read_status TEXT;
+                  ALTER TABLE novels ADD COLUMN rating INTEGER;",
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 14,
+            // Downloads made before this have one voice, hence the ''.
+            description: "second voice for dialogue",
+            sql: "ALTER TABLE novels ADD COLUMN tts_dialogue_voice TEXT;
+                  ALTER TABLE audio_downloads ADD COLUMN dialogue_voice TEXT NOT NULL DEFAULT '';",
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

@@ -25,10 +25,13 @@ import {
   saveImportSettings,
   saveReaderSettings,
   saveUpdateCheckHours,
-  TEXT_COLORS,
+  BACKGROUNDS,
+  swatches,
+  textColor,
   CHAPTER_INFO_LABELS,
   type ReaderSettings,
 } from "../lib/settings";
+import { loadAppTheme, saveAppTheme, useAppTheme, type AppTheme } from "../lib/theme";
 import {
   lastSyncResult,
   loadSyncSettings,
@@ -38,8 +41,120 @@ import {
   type SyncSettings,
 } from "../lib/sync";
 
+/** Color choices shown as sample text, with the picked one named below. */
+function Swatches({
+  name,
+  value,
+  options,
+  onChange,
+}: {
+  name: string;
+  value: string;
+  options: { key: string; label: string; color: string; background: string }[];
+  onChange: (key: string) => void;
+}) {
+  return (
+    <div role="group" aria-label={name}>
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => (
+          <button
+            key={o.key}
+            onClick={() => onChange(o.key)}
+            aria-label={o.label}
+            aria-pressed={o.key === value}
+            title={o.label}
+            className={`h-10 w-10 rounded-md border font-serif text-base ${
+              o.key === value
+                ? "border-orange-500 ring-1 ring-orange-500"
+                : "border-zinc-700 hover:border-zinc-500"
+            }`}
+            style={{ color: o.color, backgroundColor: o.background }}
+          >
+            Aa
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-zinc-500">{options.find((o) => o.key === value)?.label}</p>
+    </div>
+  );
+}
+
+function AppearanceSection() {
+  const [t, setT] = useState(loadAppTheme);
+
+  function update(patch: Partial<AppTheme>) {
+    const next = { ...t, ...patch };
+    setT(next);
+    saveAppTheme(next);
+  }
+
+  const pick = (name: string, key: "theme" | "day" | "night") => (
+    <Swatches
+      name={name}
+      value={t[key]}
+      options={swatches.background()}
+      onChange={(v) => update({ [key]: v })}
+    />
+  );
+  const from = (name: string, key: "dayFrom" | "nightFrom") => (
+    <label className="flex items-center gap-2 text-zinc-400">
+      From
+      <input
+        type="time"
+        value={t[key]}
+        // clearing the field gives ""
+        onChange={(e) => e.target.value && update({ [key]: e.target.value })}
+        aria-label={`${name} starts at`}
+        className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"
+      />
+    </label>
+  );
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-xl font-semibold">Appearance</h2>
+      <p className="text-sm text-zinc-500">
+        Colors of the whole app. The reader follows them unless you pick another background there.
+      </p>
+      <div className="grid max-w-xl grid-cols-[6.5rem_1fr] items-center gap-x-3 gap-y-3 text-sm sm:grid-cols-[8rem_1fr] sm:gap-x-4">
+        {!t.auto && (
+          <>
+            <span className="text-zinc-400">Theme</span>
+            {pick("Theme", "theme")}
+          </>
+        )}
+        <span className="text-zinc-400">Day and night</span>
+        <label className="flex items-center gap-2 text-zinc-400">
+          <input
+            type="checkbox"
+            checked={t.auto}
+            onChange={(e) => update({ auto: e.target.checked })}
+          />
+          Switch between two themes by the clock
+        </label>
+        {t.auto && (
+          <>
+            <span className="self-start pt-2 text-zinc-400">Day</span>
+            <div className="space-y-2">
+              {from("Day", "dayFrom")}
+              {pick("Day theme", "day")}
+            </div>
+            <span className="self-start pt-2 text-zinc-400">Night</span>
+            <div className="space-y-2">
+              {from("Night", "nightFrom")}
+              {pick("Night theme", "night")}
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function ReadingSection() {
   const [rs, setRs] = useState<ReaderSettings>(loadReaderSettings);
+  const appTheme = useAppTheme();
+  const background = rs.background === "app" ? appTheme : rs.background;
 
   function update(patch: Partial<ReaderSettings>) {
     const next = { ...rs, ...patch };
@@ -57,7 +172,7 @@ function ReadingSection() {
     <section className="space-y-3">
       <h2 className="text-xl font-semibold">Reading</h2>
       <p className="text-sm text-zinc-500">
-        How the reader looks. Changes apply the next time you open a chapter.
+        How the reader looks. Size, spacing and background can also be changed while reading.
       </p>
 
       <div className="grid max-w-xl grid-cols-[6.5rem_1fr] items-center gap-x-3 gap-y-3 text-sm sm:grid-cols-[8rem_1fr] sm:gap-x-4">
@@ -118,17 +233,40 @@ function ReadingSection() {
         </select>
 
         <span className="text-zinc-400">Text color</span>
-        <select
+        <Swatches
+          name="Text color"
           value={rs.color}
-          onChange={(e) => update({ color: e.target.value })}
-          className={selectCls}
-        >
-          {Object.entries(TEXT_COLORS).map(([key, c]) => (
-            <option key={key} value={key}>
-              {c.label}
-            </option>
-          ))}
-        </select>
+          options={swatches.text(background)}
+          onChange={(color) => update({ color })}
+        />
+
+        <span className="text-zinc-400">Background</span>
+        <Swatches
+          name="Background"
+          value={rs.background}
+          options={swatches.readerBackground(rs.color, appTheme)}
+          onChange={(background) => update({ background })}
+        />
+
+        <span className="text-zinc-400">Listening screen</span>
+        <label className="flex items-center gap-2 text-zinc-400">
+          <input
+            type="checkbox"
+            checked={rs.listenScreen}
+            onChange={(e) => update({ listenScreen: e.target.checked })}
+          />
+          Open a full-screen player when you press Play
+        </label>
+
+        <span className="text-zinc-400">After the sleep timer</span>
+        <label className="flex items-center gap-2 text-zinc-400">
+          <input
+            type="checkbox"
+            checked={rs.askAsleep}
+            onChange={(e) => update({ askAsleep: e.target.checked })}
+          />
+          Ask where you fell asleep
+        </label>
 
         <span className="text-zinc-400">Auto-download ahead</span>
         <select
@@ -283,12 +421,13 @@ function ReadingSection() {
       </div>
 
       <div
-        className="max-w-xl rounded-lg border border-zinc-800 bg-zinc-950 p-4"
+        className="max-w-xl rounded-lg border border-zinc-800 p-4"
         style={{
+          backgroundColor: BACKGROUNDS[background].page,
           fontSize: rs.fontSize,
           lineHeight: rs.lineHeight,
           fontFamily: FONT_FAMILIES[rs.font]?.css,
-          color: TEXT_COLORS[rs.color]?.css,
+          color: textColor(rs.color, background),
         }}
       >
         Preview: The quick brown fox jumps over the lazy dog.
@@ -352,7 +491,7 @@ function LibrarySection() {
         />
         <span>
           Clean up text
-          <span className="block text-xs text-zinc-600">
+          <span className="block text-xs text-zinc-500">
             Removes contents lists, page headers, page numbers and repeated
             titles, and joins sentences split across PDF lines.
           </span>
@@ -367,7 +506,7 @@ function LibrarySection() {
         />
         <span>
           Skip front and back matter
-          <span className="block text-xs text-zinc-600">
+          <span className="block text-xs text-zinc-500">
             Leaves out cover, copyright, contents, dedication and advert
             pages. Only affects new imports.
           </span>
@@ -566,6 +705,8 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-10">
+      <AppearanceSection />
+
       <ReadingSection />
 
       <LibrarySection />
@@ -611,7 +752,7 @@ export default function SettingsPage() {
             Add
           </button>
         </div>
-        <p className="text-xs text-zinc-600">
+        <p className="text-xs text-zinc-500">
           Find matches the exact text anywhere. Turn on{" "}
           <span className="text-zinc-400">regex</span> to match a pattern, like
           a name with two spellings. Use{" "}
@@ -625,7 +766,7 @@ export default function SettingsPage() {
             {rules.map((r) => (
               <li key={r.id} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <span className="min-w-0 break-all font-mono">{r.pattern}</span>
-                <span className="text-zinc-600">to</span>
+                <span className="text-zinc-500">to</span>
                 <span className="min-w-0 break-all font-mono">
                   {r.replacement || "(nothing)"}
                 </span>
@@ -644,7 +785,7 @@ export default function SettingsPage() {
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-zinc-600">No rules yet.</p>
+          <p className="text-sm text-zinc-500">No rules yet.</p>
         )}
       </section>
 

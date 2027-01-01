@@ -10,6 +10,7 @@
 // last chapter.
 import { useEffect, useRef, useState } from "react";
 import { audioUrlFromBase64, synthesize } from "../lib/api";
+import { speechParts } from "../lib/dialogue";
 import { hasSpeakableText } from "../lib/highlight";
 import {
   deviceVoiceName,
@@ -27,6 +28,8 @@ export interface PlayerPosition {
 
 interface PlayerOpts {
   voice: string;
+  /** Reads what is in quotes; "" for the same voice. */
+  dialogue: string;
   rate: number;
   pitch: number;
   getSegments: (chapterOrdinal: number) => Promise<string[] | null>;
@@ -44,6 +47,15 @@ const CACHE_MAX = 12;
 // a voice can fail on a single paragraph (odd characters, a hiccup); only a
 // run of failures means the engine or service itself is gone.
 const MAX_FAILS = 4;
+
+// silence kept when the voice changes inside a paragraph; the audio itself ends with far more
+const SWITCH_GAP_S = 0.15;
+
+// pieces made ahead when a paragraph has two voices, since a short "Yes," is over at once
+const PARTS_AHEAD = 3;
+
+// how long to stay with one voice once the second one could not be loaded
+const ONE_VOICE_MS = 60_000;
 
 export function usePlayer(opts: PlayerOpts) {
   const [pos, setPos] = useState<PlayerPosition | null>(null);
@@ -63,13 +75,20 @@ export function usePlayer(opts: PlayerOpts) {
   const failsRef = useRef({ count: 0, last: "" });
   // when the current paragraph's time started; null once paused or skipped
   const clockRef = useRef<number | null>(null);
+  const partRef = useRef(0); // piece of the paragraph being spoken
+  const oneVoiceUntilRef = useRef(0);
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
   useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function cachedSynth(rawText: string): Promise<SynthesizeResult> {
-    const { voice, rate, pitch, transform } = optsRef.current;
+  function partsOf(text: string) {
+    const { voice, dialogue } = optsRef.current;
+    return speechParts(text, voice, performance.now() < oneVoiceUntilRef.current ? "" : dialogue);
+  }
+
+  function cachedSynth(rawText: string, voice: string): Promise<SynthesizeResult> {
+    const { rate, pitch, transform } = optsRef.current;
     const text = transform ? transform(rawText) : rawText;
     const key = `${voice}|${rate}|${pitch}|${text}`;
     const cache = cacheRef.current;
@@ -117,18 +136,25 @@ export function usePlayer(opts: PlayerOpts) {
 
   /** retry a failed paragraph once, then skip it. a run of failures stops
    * playback, else it would race through the book. */
-  function recover(chapter: number, segment: number) {
+  function recover(chapter: number, segment: number, part: number, more: boolean) {
     const fails = failsRef.current;
-    const key = `${chapter}:${segment}`;
+    const key = `${chapter}:${segment}:${part}`;
     const retry = fails.last !== key;
     failsRef.current = { count: fails.count + 1, last: key };
     if (fails.count + 1 >= MAX_FAILS) stop();
-    else void playAt(chapter, retry ? segment : segment + 1);
+    else if (retry) void playAt(chapter, segment, null, part);
+    else if (more) void playAt(chapter, segment, null, part + 1);
+    else void playAt(chapter, segment + 1);
   }
 
-  /** the paragraph ended on its own: go on to the next */
-  function finished(chapter: number, segment: number, text: string) {
+  /** a piece ended on its own: go on to the next one, or the next paragraph */
+  function finished(chapter: number, segment: number, text: string, part: number, more: boolean) {
     const now = performance.now();
+    if (more) {
+      failsRef.current = { count: 0, last: "" };
+      void playAt(chapter, segment, clockRef.current, part + 1);
+      return;
+    }
     if (clockRef.current !== null) optsRef.current.onSpoken?.(text, now - clockRef.current);
     failsRef.current = { count: 0, last: "" };
     void playAt(chapter, segment + 1, now);
@@ -138,6 +164,7 @@ export function usePlayer(opts: PlayerOpts) {
     chapter: number,
     segment: number,
     since: number | null = null,
+    part = 0,
   ): Promise<void> {
     const token = ++tokenRef.current;
     clockRef.current = since;
@@ -159,8 +186,10 @@ export function usePlayer(opts: PlayerOpts) {
     if (segment >= segs.length) return playAt(chapter + 1, 0, since);
     if (segment < 0) segment = 0;
 
-    setPos({ chapter, segment });
-    optsRef.current.onSegmentStart?.({ chapter, segment });
+    if (part === 0) {
+      setPos({ chapter, segment });
+      optsRef.current.onSegmentStart?.({ chapter, segment });
+    }
 
     // Load the next chapter's content from halfway through this one, so it's
     // ready well before the boundary even when loading is slow.
@@ -170,15 +199,26 @@ export function usePlayer(opts: PlayerOpts) {
     // Nothing to pronounce ("...", "* * *") → empty audio stalls the queue; skip.
     if (!hasSpeakableText(segs[segment])) return playAt(chapter, segment + 1, since);
 
+    const parts = partsOf(segs[segment]);
+    part = Math.min(part, parts.length - 1);
+    partRef.current = part;
+    const { text: raw, voice } = parts[part];
+    let more = part + 1 < parts.length;
+    // words already spoken in this paragraph, so the highlight counts on from them
+    let said = parts.slice(0, part).flatMap((p) => splitWords(p.text));
+    const startClock = () => {
+      if (part === 0) clockRef.current ??= performance.now();
+    };
+
     // Device (Android system) voices speak natively; no audio element, and
     // word highlighting comes from the engine's range callbacks instead of
     // synthesized word boundaries.
-    if (isDeviceVoice(optsRef.current.voice)) {
-      const { voice, rate, pitch, transform } = optsRef.current;
-      const text = transform ? transform(segs[segment]) : segs[segment];
+    if (isDeviceVoice(voice)) {
+      const { rate, pitch, transform } = optsRef.current;
+      const text = transform ? transform(raw) : raw;
       const words = splitWords(text);
       setBoundaries(
-        words.map((w) => ({ text: w.text, offset_ms: 0, duration_ms: 0 })),
+        [...said, ...words].map((w) => ({ text: w.text, offset_ms: 0, duration_ms: 0 })),
       );
       const handle = speakDevice(text, deviceVoiceName(voice), rate, pitch, {
         onRange: (charStart) => {
@@ -188,15 +228,15 @@ export function usePlayer(opts: PlayerOpts) {
             if (words[i].offset <= charStart) idx = i;
             else break;
           }
-          setActiveWord(idx);
+          setActiveWord(idx < 0 ? -1 : said.length + idx);
         },
         onDone: () => {
           if (token !== tokenRef.current) return;
-          finished(chapter, segment, segs[segment]);
+          finished(chapter, segment, segs[segment], part, more);
         },
         onError: () => {
           if (token !== tokenRef.current) return;
-          recover(chapter, segment);
+          recover(chapter, segment, part, more);
         },
       });
       if (!handle) {
@@ -204,23 +244,37 @@ export function usePlayer(opts: PlayerOpts) {
         return;
       }
       deviceRef.current = handle;
-      clockRef.current ??= performance.now();
+      startClock();
       return;
     }
 
     let res: SynthesizeResult;
     try {
-      res = await cachedSynth(segs[segment]);
+      res = await cachedSynth(raw, voice);
     } catch {
-      if (token === tokenRef.current) stop();
-      return;
+      if (token !== tokenRef.current) return;
+      const narrator = optsRef.current.voice;
+      if (parts.length === 1 && voice === narrator) return stop();
+      // offline, the chapter may still be downloaded in one voice
+      try {
+        res = await cachedSynth(segs[segment], narrator);
+      } catch {
+        if (token === tokenRef.current) stop();
+        return;
+      }
+      oneVoiceUntilRef.current = performance.now() + ONE_VOICE_MS;
+      more = false;
+      said = [];
     }
     if (token !== tokenRef.current) return;
 
     // empty audio never fires `onended`, and the service sends it when rushed
-    if (!res.audio_base64) return recover(chapter, segment);
+    if (!res.audio_base64) return recover(chapter, segment, part, more);
 
-    setBoundaries(res.word_boundaries);
+    setBoundaries([
+      ...said.map((w) => ({ text: w.text, offset_ms: 0, duration_ms: 0 })),
+      ...res.word_boundaries,
+    ]);
     const url = audioUrlFromBase64(res.audio_base64, res.mime);
     const audio = new Audio(url);
     audioRef.current = audio;
@@ -233,17 +287,29 @@ export function usePlayer(opts: PlayerOpts) {
         if (res.word_boundaries[i].offset_ms <= ms) idx = i;
         else break;
       }
-      setActiveWord(idx);
+      setActiveWord(idx < 0 ? -1 : said.length + idx);
       if (!audio.ended && token === tokenRef.current)
         rafRef.current = requestAnimationFrame(tick);
     };
     audio.onplay = () => (rafRef.current = requestAnimationFrame(tick));
-    audio.onended = () => {
-      if (token === tokenRef.current) finished(chapter, segment, segs[segment]);
+    const end = () => {
+      if (token === tokenRef.current) finished(chapter, segment, segs[segment], part, more);
     };
+    audio.onended = end;
+    const lastWord = res.word_boundaries[res.word_boundaries.length - 1];
+    if (more && lastWord) {
+      const cut = (lastWord.offset_ms + lastWord.duration_ms) / 1000 + SWITCH_GAP_S;
+      // not animation frames, a locked phone draws none
+      audio.ontimeupdate = () => {
+        const left = cut - audio.currentTime;
+        if (left > 0.3) return;
+        audio.ontimeupdate = null;
+        window.setTimeout(() => !audio.paused && end(), Math.max(0, left * 1000));
+      };
+    }
     try {
       await audio.play();
-      if (token === tokenRef.current) clockRef.current ??= performance.now();
+      if (token === tokenRef.current) startClock();
     } catch {
       if (token === tokenRef.current) stop();
       return;
@@ -251,14 +317,25 @@ export function usePlayer(opts: PlayerOpts) {
 
     // Prefetch: next segment, or first segment of the next chapter when at
     // the end (this also pre-loads the next chapter's content).
+    // One at a time, since the service sends empty audio when rushed.
     const nextText =
       segs[segment + 1] ??
       (await optsRef.current
         .getSegments(chapter + 1)
         .then((s) => s?.[0])
         .catch(() => undefined));
-    if (nextText && token === tokenRef.current)
-      void cachedSynth(nextText).catch(() => {});
+    const ahead = [
+      ...(more ? parts.slice(part + 1) : []),
+      ...(nextText && hasSpeakableText(nextText) ? partsOf(nextText) : []),
+    ].slice(0, PARTS_AHEAD);
+    for (const p of ahead) {
+      if (token !== tokenRef.current) return;
+      try {
+        await cachedSynth(p.text, p.voice);
+      } catch {
+        return;
+      }
+    }
   }
 
   /** voice settings changed: restart the paragraph, or let resume do it */
@@ -287,7 +364,7 @@ export function usePlayer(opts: PlayerOpts) {
     }
     const audio = audioRef.current;
     if (!audio) {
-      if (pos) void playAt(pos.chapter, pos.segment);
+      if (pos) void playAt(pos.chapter, pos.segment, null, partRef.current);
       return;
     }
     if (audio.paused) {
@@ -295,7 +372,7 @@ export function usePlayer(opts: PlayerOpts) {
       // after a long pause the webview may have dropped the audio; start over
       audio.play().catch((e) => {
         if (audioRef.current === audio && (e as Error).name !== "AbortError" && pos)
-          void playAt(pos.chapter, pos.segment);
+          void playAt(pos.chapter, pos.segment, null, partRef.current);
       });
     } else {
       audio.pause();

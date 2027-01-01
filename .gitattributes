@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# compiled in and checksummed, so CRLF would stop existing databases from opening
+*.sql text eol=lf

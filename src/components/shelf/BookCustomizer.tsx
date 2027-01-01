@@ -225,7 +225,7 @@ export default function BookCustomizer({ novel, coverOnly = false, onClose, onSa
                         className="h-full w-full object-cover"
                       />
                     </div>
-                    <p className="mt-1 truncate text-[10px] text-zinc-500">
+                    <p className="mt-1 truncate text-[11px] text-zinc-500">
                       {busy === h.url ? "Loading…" : h.source}
                     </p>
                   </button>
@@ -363,7 +363,7 @@ export default function BookCustomizer({ novel, coverOnly = false, onClose, onSa
                       Generated spine
                     </button>
                   </div>
-                  <p className="text-[11px] text-zinc-600">
+                  <p className="text-[11px] text-zinc-500">
                     A photo of the real spine looks best. Without one, the spine is drawn from the
                     title and color.
                   </p>

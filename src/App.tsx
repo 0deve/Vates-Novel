@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import logo from "./assets/logo.png";
 import LibraryPage from "./pages/LibraryPage";
 import BrowsePage from "./pages/BrowsePage";
@@ -11,11 +11,14 @@ import DownloadToast from "./components/DownloadToast";
 import LogViewer from "./components/LogViewer";
 import { logError } from "./lib/log";
 import { getDownloadJob } from "./lib/downloads";
-import { MenuIcon } from "./components/icons";
-import { fetchRecents, type RecentNovel, backfillWordCounts } from "./lib/db";
-import { loadUpdateCheckHours } from "./lib/settings";
+import { BooksIcon, ChartIcon, SearchIcon, TuneIcon } from "./components/icons";
+import { fetchNovel, fetchRecents, type RecentNovel, backfillWordCounts } from "./lib/db";
+import { BACKGROUNDS, loadUpdateCheckHours } from "./lib/settings";
+import { onMediaAction, screenColor } from "./lib/nativeMedia";
+import { useAppTheme } from "./lib/theme";
 import { startAutoSync } from "./lib/sync";
 import { maybeCheckForUpdates } from "./lib/updates";
+import { syncWidget } from "./lib/widget";
 
 type Route =
   | { page: "library" }
@@ -29,20 +32,18 @@ type Route =
       novelId: number;
       chapterIdx: number | null;
       segment: number | null;
+      play?: boolean;
     };
 
-/** History states are either a route or an "overlay is open" marker;
- * "menu" is the app drawer (handled here); other overlays (e.g. the
- * reader's chapter panel) are handled by their owners' popstate listeners.
- * The marker makes the phone's back button close the overlay first. */
-type HistoryState = Route | { overlay: "menu" | "chapters" };
+/** History states are either a route or a marker that a reader overlay (e.g.
+ * the chapter panel) is open; its owner's popstate listener closes it. */
+type HistoryState = Route | { overlay: string };
 
 const TABS = [
-  { id: "library", label: "Library" },
-  { id: "browse", label: "Browse" },
-  { id: "statistics", label: "Statistics" },
-  { id: "settings", label: "Settings" },
-  { id: "spike", label: "Voice Test" },
+  { id: "library", label: "Library", Icon: BooksIcon },
+  { id: "browse", label: "Browse", Icon: SearchIcon },
+  { id: "statistics", label: "Statistics", Icon: ChartIcon },
+  { id: "settings", label: "Settings", Icon: TuneIcon },
 ] as const;
 
 /** Stable identity of a screen; animation re-runs only when this changes. */
@@ -52,59 +53,28 @@ const pageKeyOf = (r: Route) =>
 export default function App() {
   const [route, setRoute] = useState<Route>({ page: "library" });
   const [recents, setRecents] = useState<RecentNovel[]>([]);
-  const [menuOpen, setMenuOpenState] = useState(false);
   // Direction of the last navigation, for the page slide animation.
   const [navAnim, setNavAnim] = useState<"fwd" | "back">("fwd");
 
   const routeRef = useRef(route);
   routeRef.current = route;
-  const menuOpenRef = useRef(false);
-  const setMenuOpen = (v: boolean) => {
-    menuOpenRef.current = v;
-    setMenuOpenState(v);
-  };
-
   // Routing goes through the browser history so back works everywhere:
   // Android's hardware/gesture back triggers webview goBack() -> popstate,
   // and in-app Back buttons call history.back() so both paths behave
-  // identically. Opening the drawer pushes a marker state, so back closes
-  // the drawer first.
+  // identically.
   const navigate = useCallback((r: Route) => {
     if (pageKeyOf(r) !== pageKeyOf(routeRef.current)) setNavAnim("fwd");
-    if (menuOpenRef.current) {
-      // The top history entry is the drawer marker; reuse it instead of
-      // stacking, so back from the new page skips the open-drawer state.
-      window.history.replaceState(r, "");
-      setMenuOpen(false);
-    } else {
-      window.history.pushState(r, "");
-    }
+    window.history.pushState(r, "");
     setRoute(r);
-  }, []);
-
-  const openMenu = useCallback(() => {
-    if (menuOpenRef.current) return;
-    window.history.pushState({ overlay: "menu" } satisfies HistoryState, "");
-    setMenuOpen(true);
-  }, []);
-
-  const closeMenu = useCallback(() => {
-    if (menuOpenRef.current) window.history.back();
   }, []);
 
   useEffect(() => {
     window.history.replaceState({ page: "library" } satisfies Route, "");
     const onPop = (e: PopStateEvent) => {
       const s = e.state as HistoryState | null;
-      if (s && "overlay" in s) {
-        setMenuOpen(s.overlay === "menu");
-        return;
-      }
-      setMenuOpen(false);
-      if (s) {
-        if (pageKeyOf(s) !== pageKeyOf(routeRef.current)) setNavAnim("back");
-        setRoute(s);
-      }
+      if (!s || "overlay" in s) return;
+      if (pageKeyOf(s) !== pageKeyOf(routeRef.current)) setNavAnim("back");
+      setRoute(s);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -113,6 +83,43 @@ export default function App() {
   useEffect(() => {
     fetchRecents().then(setRecents).catch(() => {});
   }, [route]);
+
+  // the reader keeps the widget up to date itself
+  useEffect(() => {
+    if (route.page === "reader") return;
+    const sync = () => void syncWidget().catch(() => {});
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [route]);
+
+  // Opened from a button on the home screen widget.
+  useEffect(() => {
+    const open = async () => {
+      const [kind, id] = (window.NativeMedia?.takeLaunch?.() ?? "").split(":");
+      const novelId = Number(id);
+      if (!novelId) return;
+      const now = routeRef.current;
+      if (now.page === "reader" && now.novelId === novelId) {
+        if (kind === "play")
+          window.dispatchEvent(new CustomEvent("native-media", { detail: { action: "play" } }));
+        return;
+      }
+      const n = await fetchNovel(novelId).catch(() => null); // removed since
+      if (!n) return;
+      const r = {
+        page: "reader" as const,
+        novelId,
+        chapterIdx: n.last_read_chapter,
+        segment: n.last_read_segment,
+      };
+      navigate(r);
+      // left out of the history, or going back here would start the voice again
+      if (kind === "play") setRoute({ ...r, play: true });
+    };
+    void open();
+    return onMediaAction((a) => a === "launch" && void open());
+  }, [navigate]);
 
   // Background new-chapter check on launch, throttled by the Settings
   // interval; results show as "+N new" badges in the Library.
@@ -138,85 +145,33 @@ export default function App() {
     });
   }, []);
 
-  // Touch gestures: swipe left from the right edge opens the drawer,
-  // swipe right anywhere on the open drawer closes it.
-  const touchRef = useRef<{ x: number; y: number; edge: boolean } | null>(null);
-  const onTouchStart = (e: React.TouchEvent) => {
-    const t = e.touches[0];
-    touchRef.current = {
-      x: t.clientX,
-      y: t.clientY,
-      edge: t.clientX > window.innerWidth - 32,
-    };
-  };
-  const swipeDelta = (e: React.TouchEvent): number | null => {
-    const s = touchRef.current;
-    touchRef.current = null;
-    if (!s) return null;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - s.x;
-    const dy = t.clientY - s.y;
-    if (Math.abs(dx) < 48 || Math.abs(dy) > Math.abs(dx)) return null;
-    return dx;
-  };
-  const onRootTouchEnd = (e: React.TouchEvent) => {
-    const wasEdge = touchRef.current?.edge ?? false;
-    const dx = swipeDelta(e);
-    if (dx !== null && dx < 0 && wasEdge && !menuOpenRef.current) openMenu();
-  };
-  const onDrawerTouchEnd = (e: React.TouchEvent) => {
-    const dx = swipeDelta(e);
-    if (dx !== null && dx > 0) closeMenu();
-  };
+  // the reader picks its own
+  const theme = useAppTheme();
+  const reading = route.page === "reader";
+  useEffect(() => {
+    if (!reading) screenColor(BACKGROUNDS[theme].page);
+  }, [theme, reading]);
 
   const pageKey = pageKeyOf(route);
+  // pages share one scroller; a new one starts at the top
+  const mainRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+  }, [pageKey]);
   const animClass = navAnim === "fwd" ? "page-fwd" : "page-back";
 
-  const navItems = (
-    <>
-      {TABS.map((t) => (
-        <button
-          key={t.id}
-          onClick={() => {
-            if (route.page !== t.id) navigate({ page: t.id });
-            else closeMenu();
-          }}
-          className={`rounded-md px-4 py-2.5 text-left text-[1.15rem] transition-colors ${
-            route.page === t.id
-              ? "bg-orange-600 text-white"
-              : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          }`}
-        >
-          {t.label}
-        </button>
-      ))}
+  const openRecent = (r: RecentNovel) =>
+    navigate({
+      page: "reader",
+      novelId: r.id,
+      chapterIdx: r.last_read_chapter,
+      segment: r.last_read_segment,
+    });
 
-      {recents.length > 0 && (
-        <div className="mt-auto border-t border-zinc-800 pt-4">
-          <div className="mb-1 px-2 text-[0.98rem] font-semibold uppercase tracking-wide text-zinc-600">
-            Continue reading
-          </div>
-          {recents.map((r) => (
-            <button
-              key={r.id}
-              onClick={() =>
-                navigate({
-                  page: "reader",
-                  novelId: r.id,
-                  chapterIdx: r.last_read_chapter,
-                  segment: r.last_read_segment,
-                })
-              }
-              title={r.title}
-              className="w-full truncate rounded-md px-2 py-2 text-left text-[0.98rem] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              {r.title}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
-  );
+  const goTab = (id: (typeof TABS)[number]["id"]) => {
+    if (route.page !== id) navigate({ page: id });
+    else mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   // The reader owns the whole window (no sidebar) for distraction-free reading.
   if (route.page === "reader") {
@@ -227,6 +182,7 @@ export default function App() {
             novelId={route.novelId}
             startChapterIdx={route.chapterIdx}
             startSegment={route.segment}
+            play={route.play}
             onBack={() => window.history.back()}
           />
         </div>
@@ -236,27 +192,13 @@ export default function App() {
     );
   }
 
-  // Persistent sidebar on wide viewports; on narrow ones (phones, but also a
-  // squeezed desktop window) a top bar whose menu button (or an edge swipe)
-  // opens a slide-in panel from the right. Width-driven, not platform-driven.
+  // Sidebar on wide viewports, tabs at the bottom on narrow ones (phones, but
+  // also a squeezed desktop window). Width-driven, not platform-driven.
   return (
-    <div
-      className="flex h-screen flex-col md:flex-row"
-      onTouchStart={onTouchStart}
-      onTouchEnd={onRootTouchEnd}
-    >
-      <header className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900 px-4 py-2 md:hidden">
-        <div className="flex items-center gap-2">
-          <img src={logo} alt="" className="h-7 w-7" />
-          <h1 className="text-lg font-bold tracking-tight">Vates Novel</h1>
-        </div>
-        <button
-          onClick={openMenu}
-          className="rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          aria-label="Open menu"
-        >
-          <MenuIcon width={22} height={22} />
-        </button>
+    <div className="flex h-screen flex-col md:flex-row">
+      <header className="flex shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-900 px-4 py-2 md:hidden">
+        <img src={logo} alt="" className="h-7 w-7" />
+        <h1 className="text-lg font-bold tracking-tight">Vates Novel</h1>
       </header>
 
       <nav className="hidden w-[15.6rem] shrink-0 flex-col gap-1 border-r border-zinc-800 bg-zinc-900 p-4 md:flex">
@@ -264,35 +206,47 @@ export default function App() {
           <img src={logo} alt="" className="h-8 w-8" />
           <h1 className="text-[1.3rem] font-bold tracking-tight">Vates Novel</h1>
         </div>
-        {navItems}
+        {[...TABS, { id: "spike", label: "Voice Test" } as const].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => (t.id === "spike" ? navigate({ page: "spike" }) : goTab(t.id))}
+            aria-current={route.page === t.id ? "page" : undefined}
+            className={`rounded-md px-4 py-2.5 text-left text-[1.15rem] transition-colors ${
+              route.page === t.id
+                ? "bg-orange-600 text-white"
+                : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+
+        {recents.length > 0 && (
+          <div className="mt-auto border-t border-zinc-800 pt-4">
+            <div className="mb-1 px-2 text-[0.98rem] font-semibold text-zinc-500">
+              Continue reading
+            </div>
+            {recents.map((r) => (
+              <button
+                key={r.id}
+                onClick={() => openRecent(r)}
+                title={r.title}
+                className="w-full truncate rounded-md px-2 py-2 text-left text-[0.98rem] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                {r.title}
+              </button>
+            ))}
+          </div>
+        )}
       </nav>
 
-      {menuOpen && (
-        <div
-          className="fixed inset-0 z-50 md:hidden"
-          onClick={closeMenu}
-          onTouchStart={onTouchStart}
-          onTouchEnd={onDrawerTouchEnd}
-        >
-          <div className="absolute inset-0 bg-black/60" />
-          <nav
-            onClick={(e) => e.stopPropagation()}
-            className="drawer-panel absolute right-0 top-0 flex h-full w-64 flex-col gap-1 overflow-y-auto border-l border-zinc-800 bg-zinc-900 p-4"
-          >
-            <div className="mb-3 flex items-center gap-2 px-2">
-              <img src={logo} alt="" className="h-7 w-7" />
-              <h1 className="text-lg font-bold tracking-tight">Vates Novel</h1>
-            </div>
-            {navItems}
-          </nav>
-        </div>
-      )}
-
-      <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+      <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
         <div key={pageKey} className={animClass}>
           {route.page === "library" && (
             <LibraryPage
               onOpen={(novelId) => navigate({ page: "novel", novelId })}
+              recents={recents}
+              onRead={openRecent}
             />
           )}
           {route.page === "browse" && <BrowsePage />}
@@ -315,6 +269,25 @@ export default function App() {
           )}
         </div>
       </main>
+
+      <nav className="flex shrink-0 border-t border-zinc-800 bg-zinc-900 md:hidden">
+        {TABS.map(({ id, label, Icon }) => {
+          const on = route.page === id || (id === "library" && route.page === "novel");
+          return (
+            <button
+              key={id}
+              onClick={() => goTab(id)}
+              aria-current={on ? "page" : undefined}
+              className={`flex flex-1 flex-col items-center gap-1 py-2 text-xs ${
+                on ? "text-orange-400" : "text-zinc-400"
+              }`}
+            >
+              <Icon width={22} height={22} />
+              {label}
+            </button>
+          );
+        })}
+      </nav>
       <DownloadToast />
       <LogViewer />
     </div>
