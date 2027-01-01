@@ -50,7 +50,7 @@ one codebase with [Tauri v2](https://v2.tauri.app/), [React](https://reactjs.org
 
 | Library | Reader, with the voice panel open | Navigation drawer |
 | --- | --- | --- |
-| <img src="photos/phone_library.jpg" alt="Library on a phone" width="250"> | <img src="photos/phone_reader_screen.jpg" alt="Reader with the spoken word highlighted and the voice controls open" width="250"> | <img src="photos/phone_sidebar.jpg" alt="Slide-in navigation drawer" width="250"> |
+| <img src="photos/phone_library.jpg" alt="Library on a phone" width="250"> | <img src="photos/phone_reader_screen.jpg" alt="Reader screen with the voice controls open" width="250"> | <img src="photos/phone_reader_screen2.jpg" alt="Reader screen side bar for TTS downloads" width="250"> |
 
 ### Desktop
 
